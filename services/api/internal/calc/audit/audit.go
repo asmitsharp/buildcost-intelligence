@@ -190,7 +190,7 @@ func RunAudit(contractor []ContractorItem, assessed []AssessedItem, presentCheck
 					ContractorItemID:   c.ItemID,
 					AssessedItemID:     a.ItemID,
 					FinancialImpactINR: qtyImpact,
-					Explanation:        fmt.Sprintf("%s quoted qty %s %s exceeds IS 1200 assessed qty %s %s by %s%%.", c.Description, c.Quantity.String(), c.Unit, a.Quantity.String(), a.Unit, qtyVarPct.Round(2).String()),
+					Explanation:        fmt.Sprintf("%s quoted qty %s %s exceeds %s %s %s by %s%%.", c.Description, c.Quantity.String(), c.Unit, qtyBasis(a.TradeGroup), a.Quantity.String(), a.Unit, qtyVarPct.Round(2).String()),
 					ContractorQuestion: fmt.Sprintf("Provide measurement sheets for '%s' reconciling %s %s vs IS 1200 takeoff %s %s (check corner overlaps and opening deductions).", c.Description, c.Quantity.String(), c.Unit, a.Quantity.String(), a.Unit),
 				})
 			} else if qtyVarPct.LessThan(tolPct.Neg()) && qtyImpact.Abs().GreaterThan(decimalx.D("2500")) {
@@ -274,6 +274,14 @@ func RunAudit(contractor []ContractorItem, assessed []AssessedItem, presentCheck
 	return findings
 }
 
+// qtyBasis names where the assessed quantity came from, in plain words for the report.
+func qtyBasis(tradeGroup string) string {
+	if strings.EqualFold(tradeGroup, "INDICATIVE") {
+		return "the typical-range estimate of"
+	}
+	return "the IS 1200 takeoff of"
+}
+
 func qtyTolerancePct(tradeGroup string) decimal.Decimal {
 	switch strings.ToUpper(tradeGroup) {
 	case "RCC", "FORMWORK", "FLOORING":
@@ -282,6 +290,9 @@ func qtyTolerancePct(tradeGroup string) decimal.Decimal {
 		return decimal.NewFromInt(7)
 	case "EARTHWORK", "REBAR":
 		return decimal.NewFromInt(10)
+	case "INDICATIVE":
+		// Typical-range estimates (slab concrete and steel without structural drawings).
+		return decimal.NewFromInt(25)
 	default:
 		return decimal.NewFromInt(7)
 	}

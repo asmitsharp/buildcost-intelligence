@@ -37,40 +37,43 @@ type StagingSummary struct {
 
 // NarrativeDraft pairs AI or template text with canonical allowed numbers.
 type NarrativeDraft struct {
-	FindingCode     string            `json:"finding_code"`
-	Text            string            `json:"text"`
-	AllowedNumbers  []decimal.Decimal `json:"allowed_numbers"`
-	FallbackText    string            `json:"fallback_text"`
+	FindingCode    string            `json:"finding_code"`
+	Text           string            `json:"text"`
+	AllowedNumbers []decimal.Decimal `json:"allowed_numbers"`
+	FallbackText   string            `json:"fallback_text"`
 }
 
 // GateInput holds the complete pre-snapshot candidate payload for Automated QA verification.
 type GateInput struct {
-	ProjectCode          string                `json:"project_code"`
-	Service              string                `json:"service"`
-	AssignedTier         string                `json:"assigned_tier"`
-	ReviewMode           string                `json:"review_mode"`
-	City                 string                `json:"city"`
-	State                string                `json:"state"`
-	BuiltUpAreaSqFt      decimal.Decimal       `json:"built_up_area_sqft"`
-	Staging              StagingSummary        `json:"staging"`
-	AbstractTotalExclGST decimal.Decimal       `json:"abstract_total_excl_gst"`
-	ContractorItems      []audit.ContractorItem `json:"contractor_items"`
-	AssessedItems        []audit.AssessedItem  `json:"assessed_items"`
+	ProjectCode          string                     `json:"project_code"`
+	Service              string                     `json:"service"`
+	AssignedTier         string                     `json:"assigned_tier"`
+	ReviewMode           string                     `json:"review_mode"`
+	City                 string                     `json:"city"`
+	State                string                     `json:"state"`
+	BuiltUpAreaSqFt      decimal.Decimal            `json:"built_up_area_sqft"`
+	Staging              StagingSummary             `json:"staging"`
+	AbstractTotalExclGST decimal.Decimal            `json:"abstract_total_excl_gst"`
+	ContractorItems      []audit.ContractorItem     `json:"contractor_items"`
+	AssessedItems        []audit.AssessedItem       `json:"assessed_items"`
 	MeasurementTotals    map[string]decimal.Decimal `json:"measurement_totals"` // item_id -> net qty
-	Narratives           []NarrativeDraft      `json:"narratives"`
-	Findings             []audit.AuditFinding  `json:"findings"`
-	HasStaleRates        bool                  `json:"has_stale_rates"`
-	StaleRateDisclosed   bool                  `json:"stale_rate_disclosed"`
-	DisclaimerText       string                `json:"disclaimer_text"`
+	Narratives           []NarrativeDraft           `json:"narratives"`
+	Findings             []audit.AuditFinding       `json:"findings"`
+	HasStaleRates        bool                       `json:"has_stale_rates"`
+	StaleRateDisclosed   bool                       `json:"stale_rate_disclosed"`
+	DisclaimerText       string                     `json:"disclaimer_text"`
+	// QuantityCoverage says how much of the quote's money had its quantity checked
+	// independently (measured from the house description, or against a typical range).
+	QuantityCoverage any `json:"quantity_coverage,omitempty"`
 }
 
 // GateResult reports individual QA check outcomes and the immutable frozen snapshot JSON.
 type GateResult struct {
-	Passed          bool              `json:"passed"`
-	ChecksPassed    map[string]bool   `json:"checks_passed"`
-	Blockers        []string          `json:"blockers,omitempty"`
-	SnapshotPayload json.RawMessage   `json:"snapshot_payload,omitempty"`
-	SHA256Checksum  string            `json:"sha256_checksum,omitempty"`
+	Passed          bool            `json:"passed"`
+	ChecksPassed    map[string]bool `json:"checks_passed"`
+	Blockers        []string        `json:"blockers,omitempty"`
+	SnapshotPayload json.RawMessage `json:"snapshot_payload,omitempty"`
+	SHA256Checksum  string          `json:"sha256_checksum,omitempty"`
 }
 
 // VerifyNarrativeNumbers extracts every numeric token from AI narrative prose and asserts exact match
@@ -213,22 +216,22 @@ func EvaluateAutomatedGate(in GateInput) (GateResult, error) {
 	variance := contractorTotal.Sub(in.AbstractTotalExclGST)
 
 	payloadStruct := map[string]any{
-		"snapshot_version":               "1.0",
-		"project_code":                   in.ProjectCode,
-		"service":                        in.Service,
-		"assigned_tier":                  in.AssignedTier,
-		"review_mode":                    in.ReviewMode,
-		"rule_version":                   decimalx.RuleVersionV1,
-		"city":                           in.City,
-		"state":                          in.State,
-		"built_up_area_sqft":             in.BuiltUpAreaSqFt.StringFixed(2),
-		"contractor_total_excl_gst_inr":  contractorTotal.StringFixed(2),
-		"assessed_total_excl_gst_inr":    in.AbstractTotalExclGST.StringFixed(2),
-		"variance_inr":                   variance.StringFixed(2),
-		"assessed_items":                 in.AssessedItems,
-		"findings":                       in.Findings,
-		"verified_narratives":            resolvedNarratives,
-		"disclaimer_text":                in.DisclaimerText,
+		"snapshot_version":              "1.0",
+		"project_code":                  in.ProjectCode,
+		"service":                       in.Service,
+		"assigned_tier":                 in.AssignedTier,
+		"review_mode":                   in.ReviewMode,
+		"rule_version":                  decimalx.RuleVersionV1,
+		"city":                          in.City,
+		"state":                         in.State,
+		"built_up_area_sqft":            in.BuiltUpAreaSqFt.StringFixed(2),
+		"contractor_total_excl_gst_inr": contractorTotal.StringFixed(2),
+		"assessed_total_excl_gst_inr":   in.AbstractTotalExclGST.StringFixed(2),
+		"variance_inr":                  variance.StringFixed(2),
+		"assessed_items":                in.AssessedItems,
+		"findings":                      in.Findings,
+		"verified_narratives":           resolvedNarratives,
+		"disclaimer_text":               in.DisclaimerText,
 	}
 	rawJSON, err := json.Marshal(payloadStruct)
 	if err != nil {

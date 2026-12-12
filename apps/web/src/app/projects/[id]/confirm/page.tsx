@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { HouseDetailsForm } from "@/components/HouseDetailsForm";
 import { ScaleCalibrator } from "@/components/ScaleCalibrator";
 import { StagingConfirmationGrid } from "@/components/StagingConfirmationGrid";
 import {
@@ -18,7 +19,9 @@ import type {
   ConfirmationDecision,
   DocumentRevisionRecord,
   GateResult,
+  HouseGeometry,
   ProjectRecord,
+  QuantityCoverage,
   ReportRecord,
   StagingRecord,
 } from "@/lib/types";
@@ -37,6 +40,8 @@ export default function ProjectConfirmPage() {
   const [submitting, setSubmitting] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [geometry, setGeometry] = useState<HouseGeometry | null>(null);
+  const [coverage, setCoverage] = useState<QuantityCoverage | null>(null);
 
   const loadTasks = useCallback(async () => {
     if (!projectId) return;
@@ -73,8 +78,9 @@ export default function ProjectConfirmPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await confirmProject(projectId, decisions, { "CHK-03": true, "CHK-04": true });
+      const res = await confirmProject(projectId, decisions, { "CHK-03": true, "CHK-04": true }, geometry);
       setProject(res.project);
+      setCoverage(res.coverage || null);
       setGateResult(res.gate_result);
       setFindings(res.findings || []);
       await loadTasks();
@@ -138,6 +144,8 @@ export default function ProjectConfirmPage() {
         <ScaleCalibrator key={rev.id} revision={rev} onCalibrated={handleRevisionCalibrated} />
       ))}
 
+      <HouseDetailsForm projectId={projectId} onChange={setGeometry} />
+
       <StagingConfirmationGrid
         records={stagingRecords}
         submitting={submitting}
@@ -164,6 +172,16 @@ export default function ProjectConfirmPage() {
               )}
             </div>
           </div>
+          {coverage && (
+            <p style={{ margin: "10px 0" }}>
+              <span className={`badge ${coverage.level === "HIGH" ? "badge-ok" : coverage.level === "MEDIUM" ? "badge-warn" : "badge-err"}`}>
+                {coverage.level === "HIGH" ? "Well checked" : coverage.level === "MEDIUM" ? "Partly checked" : "Rates only"}
+              </span>{" "}
+              We measured the quantities for {coverage.measured_pct}% of the quote&apos;s value, compared{" "}
+              {coverage.range_checked_pct}% against typical ranges, and checked rates only for the remaining{" "}
+              {coverage.rate_only_pct}%.
+            </p>
+          )}
           {gateResult.sha256_checksum && (
             <p className="mono" style={{ fontSize: "0.82rem", color: "#065f46" }}>
               Immutable Snapshot SHA-256: {gateResult.sha256_checksum}

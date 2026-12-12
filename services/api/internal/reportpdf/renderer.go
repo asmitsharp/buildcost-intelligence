@@ -93,7 +93,10 @@ func RenderPDFPair(snapshotPayload []byte, checksum string) (assessmentPDF []byt
 }
 
 func tryPythonPDFRenderer(snapshotPayload []byte, checksum string) ([]byte, []byte, bool) {
-	pyBin := "/opt/homebrew/bin/python3.11"
+	pyBin := os.Getenv("PYTHON_BIN")
+	if pyBin == "" {
+		pyBin = "/opt/homebrew/bin/python3.11"
+	}
 	if _, err := os.Stat(pyBin); err != nil {
 		var lookErr error
 		pyBin, lookErr = exec.LookPath("python3")
@@ -104,11 +107,15 @@ func tryPythonPDFRenderer(snapshotPayload []byte, checksum string) ([]byte, []by
 
 	workerSrc := ""
 	for _, cand := range []string{
+		os.Getenv("WORKER_SRC"),
 		"services/worker-python/src",
 		"../worker-python/src",
 		"../../worker-python/src",
 		"../../../worker-python/src",
 	} {
+		if cand == "" {
+			continue
+		}
 		if st, err := os.Stat(cand); err == nil && st.IsDir() {
 			abs, _ := filepath.Abs(cand)
 			workerSrc = abs

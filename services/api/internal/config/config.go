@@ -31,7 +31,6 @@ var RequiredInProduction = []string{
 	"AUTH_SESSION_SECRET",
 	"ADMIN_API_KEY",
 	"WORKER_API_KEY",
-	"STORAGE_SIGNING_SECRET",
 	"GOOGLE_CLIENT_ID",
 	"RAZORPAY_KEY_ID",
 	"RAZORPAY_KEY_SECRET",
@@ -57,6 +56,7 @@ func ValidateProduction() error {
 			problems = append(problems, key+" is shorter than 24 characters")
 		}
 	}
+	problems = append(problems, storageProblems()...)
 	if strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")) == "*" {
 		problems = append(problems, "ALLOWED_ORIGINS must list real origins, not *")
 	}
@@ -68,6 +68,28 @@ func ValidateProduction() error {
 	}
 	sort.Strings(problems)
 	return fmt.Errorf("refusing to start in production: %s", strings.Join(problems, "; "))
+}
+
+// storageProblems checks file storage: a bucket (S3_ENDPOINT set) needs its bucket and keys;
+// the local disk store needs a real signing secret.
+func storageProblems() []string {
+	var problems []string
+	if strings.TrimSpace(os.Getenv("S3_ENDPOINT")) != "" {
+		for _, key := range []string{"S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"} {
+			if strings.TrimSpace(os.Getenv(key)) == "" {
+				problems = append(problems, key+" is empty")
+			}
+		}
+		return problems
+	}
+	v := strings.TrimSpace(os.Getenv("STORAGE_SIGNING_SECRET"))
+	switch {
+	case v == "":
+		problems = append(problems, "STORAGE_SIGNING_SECRET is empty (or set S3_ENDPOINT to use a bucket)")
+	case len(v) < 24:
+		problems = append(problems, "STORAGE_SIGNING_SECRET is shorter than 24 characters")
+	}
+	return problems
 }
 
 func isSecret(key string) bool {

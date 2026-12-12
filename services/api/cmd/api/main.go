@@ -54,10 +54,28 @@ func main() {
 	if publicURL == "" {
 		publicURL = "http://localhost:" + port
 	}
-	blobs, err := storage.NewLocalBlobStore(os.Getenv("BLOB_DIR"), publicURL, os.Getenv("STORAGE_SIGNING_SECRET"))
-	if err != nil {
-		logger.Error("failed initializing blob store", "error", err)
-		os.Exit(1)
+	var blobs storage.BlobStore
+	if endpoint := os.Getenv("S3_ENDPOINT"); endpoint != "" {
+		s3, err := storage.NewS3BlobStore(storage.S3Config{
+			Endpoint:  endpoint,
+			Bucket:    os.Getenv("S3_BUCKET"),
+			Region:    os.Getenv("S3_REGION"),
+			AccessKey: os.Getenv("S3_ACCESS_KEY_ID"),
+			SecretKey: os.Getenv("S3_SECRET_ACCESS_KEY"),
+		})
+		if err != nil {
+			logger.Error("failed initializing bucket storage", "error", err)
+			os.Exit(1)
+		}
+		blobs = s3
+		logger.Info("using bucket storage", "bucket", os.Getenv("S3_BUCKET"))
+	} else {
+		local, err := storage.NewLocalBlobStore(os.Getenv("BLOB_DIR"), publicURL, os.Getenv("STORAGE_SIGNING_SECRET"))
+		if err != nil {
+			logger.Error("failed initializing blob store", "error", err)
+			os.Exit(1)
+		}
+		blobs = local
 	}
 
 	srv := &http.Server{

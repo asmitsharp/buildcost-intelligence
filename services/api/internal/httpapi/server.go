@@ -605,7 +605,29 @@ func (s *Server) handleWorkerClaimJob(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	writeJSON(w, http.StatusOK, j)
+	writeJSON(w, http.StatusOK, claimedJobResponse{BackgroundJob: *j, DownloadURL: s.jobDownloadURL(r, j)})
+}
+
+// claimedJobResponse adds a short-lived download link for the job's file, so a worker that
+// does not share a disk with the API (bucket storage) can fetch it.
+type claimedJobResponse struct {
+	jobs.BackgroundJob
+	DownloadURL string `json:"download_url,omitempty"`
+}
+
+func (s *Server) jobDownloadURL(r *http.Request, j *jobs.BackgroundJob) string {
+	var payload struct {
+		ObjectKey string `json:"s3_object_key"`
+	}
+	if len(j.Payload) == 0 || json.Unmarshal(j.Payload, &payload) != nil || payload.ObjectKey == "" {
+		return ""
+	}
+	signed, err := s.blobs.PresignGet(r.Context(), payload.ObjectKey, storage.MaxDownloadPresignTTL)
+	if err != nil {
+		s.logger.Warn("could not sign job download", "job_id", j.ID, "error", err)
+		return ""
+	}
+	return signed.URL
 }
 
 type completeJobRequest struct {

@@ -211,7 +211,7 @@ func (s *S3SigV4Presigner) PresignURL(method, objectKey string, ttl time.Duratio
 	}
 
 	key := strings.TrimLeft(objectKey, "/")
-	canonicalURI := "/" + s.Bucket + "/" + key
+	canonicalURI := "/" + awsURIEncodePath(s.Bucket) + "/" + awsURIEncodePath(key)
 	amzDate := now.UTC().Format("20060102T150405Z")
 	dateStamp := now.UTC().Format("20060102")
 	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
@@ -264,6 +264,25 @@ func (s *S3SigV4Presigner) PresignURL(method, objectKey string, ttl time.Duratio
 		ObjectKey: objectKey,
 		ExpiresAt: now.UTC().Add(ttl),
 	}, nil
+}
+
+// awsURIEncodePath encodes each path segment the way SigV4 expects: every byte except
+// A-Z a-z 0-9 - _ . ~ is percent-encoded, and "/" is kept as the separator.
+func awsURIEncodePath(p string) string {
+	const hexUpper = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~', c == '/':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('%')
+			b.WriteByte(hexUpper[c>>4])
+			b.WriteByte(hexUpper[c&15])
+		}
+	}
+	return b.String()
 }
 
 func hmacSHA256(key []byte, data string) []byte {

@@ -1,0 +1,80 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/buildcost/api/internal/httpapi"
+	"github.com/buildcost/api/internal/storage"
+	"github.com/buildcost/api/internal/store"
+	"github.com/buildcost/api/internal/store/memory"
+	pgstore "github.com/buildcost/api/internal/store/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	var repo store.Repository
+	var pool *pgxpool.Pool
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		p, err := pgxpool.New(ctx, dsn)
+		cancel()
+		if err != nil {
+			logger.Error("failed connecting to postgres", "error", err)
+			os.Exit(1)
+		}
+		pool = p
+		repo = pgstore.New(pool)
+		logger.Info("connected to postgres repository")
+	} else {
+		repo = memory.NewSeeded()
+		logger.Info("DATABASE_URL unset; running with pre-seeded 5-city memory repository")
+	}
+	if pool != nil {
+		defer pool.Close()
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	publicURL := os.Getenv("PUBLIC_API_URL")
+	if publicURL == "" {
+		publicURL = "http://localhost:" + port
+	}
+	blobs, err := storage.NewLocalBlobStore(os.Getenv("BLOB_DIR"), publicURL, os.Getenv("STORAGE_SIGNING_SECRET"))
+	if err != nil {
+		logger.Error("failed initializing blob store", "error", err)
+		os.Exit(1)
+	}
+
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           httpapi.New(repo, blobs, logger),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		logger.Info("buildcost api listening", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("server crashed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10 * time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	logger.Info("server shutdown complete")
+}

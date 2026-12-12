@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BuildCostReportSnapshot",
+  "description": "Immutable frozen payload produced by Go Automated QA Gate and consumed by Go excelize + Python WeasyPrint.",
+  "type": "object",
+  "required": [
+    "snapshot_version",
+    "project_code",
+    "service",
+    "assigned_tier",
+    "review_mode",
+    "rule_version",
+    "city",
+    "state",
+    "built_up_area_sqft",
+    "assessed_total_excl_gst_inr",
+    "findings",
+    "sha256_inputs"
+  ],
+  "properties": {
+    "snapshot_version": { "type": "string", "const": "1.0" },
+    "project_code": { "type": "string" },
+    "service": { "type": "string" },
+    "assigned_tier": { "type": "string" },
+    "review_mode": { "type": "string", "enum": ["AUTOMATED", "EXPERT_VERIFIED"] },
+    "rule_version": { "type": "string", "const": "IS1200_V1" },
+    "city": { "type": "string" },
+    "state": { "type": "string" },
+    "built_up_area_sqft": { "type": "string" },
+    "contractor_total_excl_gst_inr": { "type": "string" },
+    "assessed_total_excl_gst_inr": { "type": "string" },
+    "variance_inr": { "type": "string" },
+    "findings": { "type": "array" },
+    "sha256_inputs": { "type": "string" }
+  }
+}

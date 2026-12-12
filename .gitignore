@@ -1,0 +1,32 @@
+# Binaries & build artifacts
+services/api/bin/
+services/api/api
+*.exe
+*.out
+*.test
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Node / Next.js
+apps/web/node_modules/
+apps/web/.next/
+apps/web/out/
+*.tsbuildinfo
+
+# Python
+services/worker-python/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local runtime blobs
+blobs/
+*.db
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/

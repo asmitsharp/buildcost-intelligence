@@ -1,0 +1,14 @@
+[project]
+name = "buildcost-worker-python"
+version = "0.1.0"
+description = "BuildCost Intelligence document parsing, CAD geometry, and WeasyPrint PDF workers (Milestone M2/M3)"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary]>=3.1.0",
+    "pymupdf>=1.24.0",
+    "pdfplumber>=0.11.0",
+    "ezdxf>=1.3.0",
+    "shapely>=2.0.0",
+    "openpyxl>=3.1.0",
+    "weasyprint>=62.0"
+]

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Prints the edge Caddy site block for one environment. deploy.sh writes it to
-# /etc/buildcost/sites/<env>.caddy; CI checks it with `caddy validate`.
-#   caddy-site.sh staging staging.example.in
+# Prints the edge Caddy site block for production. deploy.sh writes it to
+# /etc/buildcost/sites/production.caddy; CI checks it with `caddy validate`.
+#   caddy-site.sh production buildcost.in
 set -euo pipefail
-ENV_NAME="${1:?usage: caddy-site.sh <staging|production> <domain>}"
-DOMAIN="${2:?usage: caddy-site.sh <staging|production> <domain>}"
-case "$ENV_NAME" in staging|production) ;; *) echo "unknown environment $ENV_NAME" >&2; exit 2 ;; esac
+ENV_NAME="${1:?usage: caddy-site.sh production <domain>}"
+DOMAIN="${2:?usage: caddy-site.sh production <domain>}"
+[[ "$ENV_NAME" == production ]] || { echo "only the production environment exists (got $ENV_NAME)" >&2; exit 2; }
 [[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "bad domain $DOMAIN" >&2; exit 2; }
 cat <<CADDY
 # Written by infra/deploy/deploy.sh for $ENV_NAME. Do not edit by hand.

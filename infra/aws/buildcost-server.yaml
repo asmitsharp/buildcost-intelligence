@@ -3,9 +3,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 # Source for buildcost-server.yaml. Edit this file, then run infra/aws/render.py, which copies
 # infra/deploy/setup-server.sh into the server's start-up script. CI fails if the two drift apart.
 Description: >-
-  BuildCost server: one small Graviton (Arm) machine running the Docker stack behind Caddy,
-  a fixed public IP, a private S3 bucket for off-site backups, shell access through
-  Session Manager (no SSH port) and two monthly budget emails.
+  BuildCost production server on Amazon Lightsail (Mumbai): one 2 GB instance running the Docker
+  stack behind Caddy, a fixed public IP, a 1 USD/month bucket for off-site backups and one monthly
+  budget email. The bundle price already includes the IP, a 60 GB disk and the data transfer.
 
 Parameters:
   AlertEmail:
@@ -13,344 +13,221 @@ Parameters:
     Description: Address that gets the budget emails.
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
     ConstraintDescription: must be an email address
-  InstanceType:
+  BundleId:
     Type: String
-    Default: t4g.small
-    AllowedValues: [t4g.small, t4g.medium, t4g.large]
+    Default: small_3_0
+    AllowedValues: [small_3_0, medium_3_0]
     Description: >-
-      t4g.small (2 vCPU, 2 GB) is the largest Arm size the free plan allows and is enough for
-      testing. To grow later, change the type in the EC2 console (stop, change type, start);
-      updating this stack can replace the server.
-  DiskSizeGiB:
-    Type: Number
-    Default: 30
-    MinValue: 20
-    MaxValue: 200
-    Description: Server disk (gp3). Holds Docker images, both databases and uploaded files.
-  MonthlyUsageBudgetUSD:
+      small_3_0 is 2 GB memory, 2 vCPU, 60 GB disk for 12 USD a month; medium_3_0 is 4 GB, 80 GB
+      for 24 USD. Pick at creation only: changing it on this stack replaces the server. To grow
+      later, take a snapshot in the Lightsail console and create the bigger instance from it.
+  BlueprintId:
+    Type: String
+    Default: ubuntu_24_04
+    Description: Lightsail operating system image. Leave as is.
+  MonthlyBudgetUSD:
     Type: Number
     Default: 16
     Description: >-
-      Expected monthly usage before credits (about 15 USD for t4g.small). You get an email at 80%
-      of it and when the month is forecast to go over.
-  UbuntuAmi:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
-    Description: Latest Ubuntu 24.04 for Arm, published by Canonical. Leave as is.
+      Expected monthly bill in USD including GST (about 15.3 for the 2 GB bundle and the backup
+      bucket). You get an email at 80% of it and when the month is forecast to go over.
 
 Resources:
-  Vpc:
-    Type: AWS::EC2::VPC
+  Server:
+    Type: AWS::Lightsail::Instance
     Properties:
-      CidrBlock: 10.40.0.0/16
-      EnableDnsSupport: true
-      EnableDnsHostnames: true
-      Tags: [{ Key: Name, Value: buildcost }]
-  InternetGateway:
-    Type: AWS::EC2::InternetGateway
-    Properties:
-      Tags: [{ Key: Name, Value: buildcost }]
-  GatewayAttachment:
-    Type: AWS::EC2::VPCGatewayAttachment
-    Properties:
-      VpcId: !Ref Vpc
-      InternetGatewayId: !Ref InternetGateway
-  PublicSubnet:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: 10.40.1.0/24
-      AvailabilityZone: !Select [0, !GetAZs ""]
-      Tags: [{ Key: Name, Value: buildcost-public }]
-  RouteTable:
-    Type: AWS::EC2::RouteTable
-    Properties:
-      VpcId: !Ref Vpc
-      Tags: [{ Key: Name, Value: buildcost }]
-  DefaultRoute:
-    Type: AWS::EC2::Route
-    DependsOn: GatewayAttachment
-    Properties:
-      RouteTableId: !Ref RouteTable
-      DestinationCidrBlock: 0.0.0.0/0
-      GatewayId: !Ref InternetGateway
-  SubnetRoutes:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties:
-      SubnetId: !Ref PublicSubnet
-      RouteTableId: !Ref RouteTable
+      InstanceName: buildcost-server
+      BundleId: !Ref BundleId
+      BlueprintId: !Ref BlueprintId
+      Networking:
+        Ports:
+          # SSH only from the Lightsail console's browser terminal, never from the internet.
+          - { Protocol: tcp, FromPort: 22, ToPort: 22, CidrListAliases: [lightsail-connect] }
+          - { Protocol: tcp, FromPort: 80, ToPort: 80, Cidrs: [0.0.0.0/0], Ipv6Cidrs: ["::/0"] }
+          - { Protocol: tcp, FromPort: 443, ToPort: 443, Cidrs: [0.0.0.0/0], Ipv6Cidrs: ["::/0"] }
+          - { Protocol: udp, FromPort: 443, ToPort: 443, Cidrs: [0.0.0.0/0], Ipv6Cidrs: ["::/0"] }
+      Tags: [{ Key: app, Value: buildcost }]
+      UserData:
+        Fn::Join:
+          - ""
+          - - !Sub |
+              #!/bin/bash
+              # First boot: record the backup bucket, install the setup script and run its
+              # non-interactive part (packages, Docker, swap, firewall, deploy user).
+              set -euo pipefail
+              install -d -m 0755 /etc/buildcost
+              cat > /etc/buildcost/aws.env <<ENVFILE
+              BACKUP_S3_BUCKET=buildcost-backups-${AWS::AccountId}
+              BACKUP_S3_REGION=${AWS::Region}
+              BACKUP_S3_PROVIDER=AWS
+              ENVFILE
+              chmod 0640 /etc/buildcost/aws.env
+              cat > /usr/local/sbin/buildcost-setup <<'BUILDCOST_SETUP_EOF'
+            - |
+                #!/usr/bin/env bash
+                # One-time setup for the BuildCost server (Ubuntu 22.04 or 24.04, x86 or Arm).
+                # On AWS Lightsail the CloudFormation stack in infra/aws installs this script as
+                # /usr/local/sbin/buildcost-setup and runs the non-interactive part at first boot. Open the
+                # instance's browser terminal (Lightsail console > buildcost-server > Connect using SSH) and run:
+                #   sudo buildcost-setup
+                # On any other Ubuntu server, copy this file over and run: sudo bash setup-server.sh
+                # It asks for three things, typed into the terminal and never echoed:
+                #   - the Infisical project id and the machine identity's client id and client secret
+                #   - a GitHub runner registration token (repo Settings > Actions > Runners > New self-hosted runner)
+                # It installs Docker, the Infisical CLI and a GitHub Actions runner that runs deploys as user "deploy".
+                # It opens only SSH, HTTP and HTTPS in the firewall. Caddy gets the HTTPS certificates itself.
+                # PREPARE_ONLY=1 stops before the questions (used at first boot on Lightsail).
+                set -euo pipefail
 
-  WebSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: BuildCost web traffic only (HTTP, HTTPS, HTTP/3). No SSH; use Session Manager.
-      VpcId: !Ref Vpc
-      SecurityGroupIngress:
-        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP (certificates and redirect) }
-        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
-        - { IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTP/3 }
-      Tags: [{ Key: Name, Value: buildcost-web }]
+                if [[ $EUID -ne 0 ]]; then echo "run with sudo" >&2; exit 1; fi
+                REPO_URL="${REPO_URL:-https://github.com/asmitsharp/buildcost-intelligence}"
 
+                echo "==> Packages and Docker"
+                apt-get -o DPkg::Lock::Timeout=600 update
+                apt-get -o DPkg::Lock::Timeout=600 install -y ca-certificates curl gnupg jq unattended-upgrades ufw
+                install -m 0755 -d /etc/apt/keyrings
+                . /etc/os-release
+                curl -fsSL "https://download.docker.com/linux/ubuntu/gpg" -o /etc/apt/keyrings/docker.asc
+                chmod a+r /etc/apt/keyrings/docker.asc
+                echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+                  > /etc/apt/sources.list.d/docker.list
+                apt-get -o DPkg::Lock::Timeout=600 update
+                apt-get -o DPkg::Lock::Timeout=600 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+                systemctl enable --now docker
+                # Keep Docker logs from filling the disk.
+                cat > /etc/docker/daemon.json <<'JSON'
+                { "log-driver": "local", "log-opts": { "max-size": "20m", "max-file": "3" } }
+                JSON
+                systemctl restart docker
+
+                echo "==> Firewall: SSH, HTTP and HTTPS only"
+                ufw allow OpenSSH
+                ufw allow 80/tcp
+                ufw allow 443/tcp
+                ufw allow 443/udp
+                ufw --force enable
+
+                echo "==> Swap (helps the PDF worker and image builds on a small server)"
+                if ! swapon --show | grep -q .; then
+                  fallocate -l 4G /swapfile
+                  chmod 600 /swapfile
+                  mkswap /swapfile
+                  swapon /swapfile
+                  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+                fi
+
+                echo "==> Infisical CLI"
+                curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash
+                apt-get -o DPkg::Lock::Timeout=600 update && apt-get -o DPkg::Lock::Timeout=600 install -y infisical
+
+                echo "==> Deploy user"
+                id deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/bash deploy
+                usermod -aG docker deploy
+                echo 'd /run/buildcost 0700 deploy deploy -' > /etc/tmpfiles.d/buildcost.conf
+                systemd-tmpfiles --create /etc/tmpfiles.d/buildcost.conf
+
+                echo "==> Settings folder"
+                install -d -m 0750 -o root -g deploy /etc/buildcost
+                install -d -m 0755 -o deploy -g deploy /etc/buildcost/sites
+                if [[ -f /etc/buildcost/aws.env ]]; then
+                  chown root:deploy /etc/buildcost/aws.env
+                  chmod 0640 /etc/buildcost/aws.env
+                fi
+                if [[ "${PREPARE_ONLY:-0}" == 1 ]]; then
+                  echo "==> Prepared. Run 'sudo buildcost-setup' to connect Infisical and GitHub."
+                  exit 0
+                fi
+                echo "==> Infisical machine identity (input is hidden)"
+                if [[ ! -s /etc/buildcost/infisical.env ]]; then
+                  read -rp  "Infisical project id: " project_id
+                  read -rsp "Machine identity client id: " client_id; echo
+                  read -rsp "Machine identity client secret: " client_secret; echo
+                  umask 027
+                  cat > /etc/buildcost/infisical.env <<ENVFILE
+                INFISICAL_PROJECT_ID=${project_id}
+                INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=${client_id}
+                INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=${client_secret}
+                ENVFILE
+                  chown root:deploy /etc/buildcost/infisical.env
+                  chmod 0640 /etc/buildcost/infisical.env
+                else
+                  echo "/etc/buildcost/infisical.env already exists, keeping it"
+                fi
+
+                echo "==> GitHub Actions runner"
+                RUNNER_DIR=/home/deploy/actions-runner
+                if [[ ! -f "$RUNNER_DIR/.runner" ]]; then
+                  case "$(uname -m)" in
+                    aarch64|arm64) arch=arm64 ;;
+                    x86_64) arch=x64 ;;
+                    *) echo "unsupported CPU $(uname -m)" >&2; exit 1 ;;
+                  esac
+                  version=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/^v//')
+                  sudo -u deploy mkdir -p "$RUNNER_DIR"
+                  curl -fsSL "https://github.com/actions/runner/releases/download/v${version}/actions-runner-linux-${arch}-${version}.tar.gz" \
+                    | sudo -u deploy tar -xz -C "$RUNNER_DIR"
+                  "$RUNNER_DIR/bin/installdependencies.sh"
+                  read -rsp "GitHub runner registration token: " runner_token; echo
+                  sudo -u deploy "$RUNNER_DIR/config.sh" --unattended --url "$REPO_URL" --token "$runner_token" \
+                    --name "$(hostname)" --labels buildcost --work _work --replace
+                  (cd "$RUNNER_DIR" && ./svc.sh install deploy && ./svc.sh start)
+                else
+                  echo "runner already registered, keeping it"
+                fi
+
+                echo "==> Done. Tell Claude the server is ready so deploys can be switched on."
+            - |
+              BUILDCOST_SETUP_EOF
+              chmod 0755 /usr/local/sbin/buildcost-setup
+              for _ in $(seq 1 60); do curl -fsS -o /dev/null https://download.docker.com && break; sleep 10; done
+              PREPARE_ONLY=1 /usr/local/sbin/buildcost-setup > /var/log/buildcost-prepare.log 2>&1 \
+                || echo "first-boot preparation failed; see /var/log/buildcost-prepare.log" >&2
+
+  PublicIp:
+    Type: AWS::Lightsail::StaticIp
+    DependsOn: Server
+    Properties:
+      StaticIpName: buildcost-ip
+      AttachedTo: buildcost-server
+
+  # Off-site copies of the nightly database dump and the uploaded files. small_1_0 is the
+  # 1 USD/month bundle (5 GB). The backup container uses an access key you create for it.
   BackupBucket:
-    Type: AWS::S3::Bucket
+    Type: AWS::Lightsail::Bucket
+    DependsOn: Server
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      OwnershipControls:
-        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
-      LifecycleConfiguration:
-        Rules:
-          - Id: expire-old-database-dumps
-            Status: Enabled
-            Prefix: backups/
-            ExpirationInDays: 30
-          - Id: clean-up-failed-uploads
-            Status: Enabled
-            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 3 }
-      Tags: [{ Key: Name, Value: buildcost-backups }]
+      BucketName: !Sub buildcost-backups-${AWS::AccountId}
+      BundleId: small_1_0
+      ResourcesReceivingAccess: [buildcost-server]
+      Tags: [{ Key: app, Value: buildcost }]
 
-  ServerRole:
-    Type: AWS::IAM::Role
-    Properties:
-      Description: Lets the BuildCost server use Session Manager and its own backup bucket, nothing else.
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: ec2.amazonaws.com }
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
-      Policies:
-        - PolicyName: backup-bucket
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: [s3:ListBucket, s3:GetBucketLocation]
-                Resource: !GetAtt BackupBucket.Arn
-              - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
-                Resource: !Sub ${BackupBucket.Arn}/*
-  ServerInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      Roles: [!Ref ServerRole]
-
-  Server:
-    Type: AWS::EC2::Instance
-    DependsOn: DefaultRoute
-    Properties:
-      ImageId: !Ref UbuntuAmi
-      InstanceType: !Ref InstanceType
-      IamInstanceProfile: !Ref ServerInstanceProfile
-      # "standard" never bills for extra CPU; the server slows down instead of costing more.
-      CreditSpecification: { CPUCredits: standard }
-      MetadataOptions:
-        HttpTokens: required
-        # 2 lets the backup container reach the server's role through Docker's network.
-        HttpPutResponseHopLimit: 2
-      NetworkInterfaces:
-        - DeviceIndex: "0"
-          SubnetId: !Ref PublicSubnet
-          GroupSet: [!Ref WebSecurityGroup]
-          AssociatePublicIpAddress: false
-      BlockDeviceMappings:
-        - DeviceName: /dev/sda1
-          Ebs:
-            VolumeType: gp3
-            VolumeSize: !Ref DiskSizeGiB
-            Encrypted: true
-            DeleteOnTermination: false
-      Tags: [{ Key: Name, Value: buildcost-server }]
-      UserData:
-        Fn::Base64:
-          Fn::Join:
-            - ""
-            - - !Sub |
-                #!/bin/bash
-                # First boot: record the backup bucket, install the setup script and run its
-                # non-interactive part (packages, Docker, swap, firewall, deploy user).
-                set -euo pipefail
-                install -d -m 0755 /etc/buildcost
-                cat > /etc/buildcost/aws.env <<ENVFILE
-                BACKUP_S3_BUCKET=${BackupBucket}
-                BACKUP_S3_REGION=${AWS::Region}
-                BACKUP_S3_PROVIDER=AWS
-                ENVFILE
-                chmod 0640 /etc/buildcost/aws.env
-                cat > /usr/local/sbin/buildcost-setup <<'BUILDCOST_SETUP_EOF'
-              - |
-                  #!/usr/bin/env bash
-                  # One-time setup for the BuildCost server (Ubuntu 22.04 or 24.04, x86 or Arm).
-                  # On AWS the CloudFormation stack in infra/aws installs this script as /usr/local/sbin/buildcost-setup
-                  # and runs the non-interactive part at first boot. Open a shell with Session Manager and run:
-                  #   sudo buildcost-setup
-                  # On any other Ubuntu server, copy this file over and run: sudo bash setup-server.sh
-                  # It asks for three things, typed into the terminal and never echoed:
-                  #   - the Infisical project id and the machine identity's client id and client secret
-                  #   - a GitHub runner registration token (repo Settings > Actions > Runners > New self-hosted runner)
-                  # It installs Docker, the Infisical CLI and a GitHub Actions runner that runs deploys as user "deploy".
-                  # It opens only SSH, HTTP and HTTPS in the firewall. Caddy gets the HTTPS certificates itself.
-                  # PREPARE_ONLY=1 stops before the questions (used at first boot on AWS).
-                  set -euo pipefail
-
-                  if [[ $EUID -ne 0 ]]; then echo "run with sudo" >&2; exit 1; fi
-                  REPO_URL="${REPO_URL:-https://github.com/asmitsharp/buildcost-intelligence}"
-
-                  echo "==> Packages and Docker"
-                  apt-get -o DPkg::Lock::Timeout=600 update
-                  apt-get -o DPkg::Lock::Timeout=600 install -y ca-certificates curl gnupg jq unattended-upgrades ufw
-                  install -m 0755 -d /etc/apt/keyrings
-                  . /etc/os-release
-                  curl -fsSL "https://download.docker.com/linux/ubuntu/gpg" -o /etc/apt/keyrings/docker.asc
-                  chmod a+r /etc/apt/keyrings/docker.asc
-                  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
-                    > /etc/apt/sources.list.d/docker.list
-                  apt-get -o DPkg::Lock::Timeout=600 update
-                  apt-get -o DPkg::Lock::Timeout=600 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-                  systemctl enable --now docker
-                  # Keep Docker logs from filling the disk.
-                  cat > /etc/docker/daemon.json <<'JSON'
-                  { "log-driver": "local", "log-opts": { "max-size": "20m", "max-file": "3" } }
-                  JSON
-                  systemctl restart docker
-
-                  echo "==> Firewall: SSH, HTTP and HTTPS only"
-                  ufw allow OpenSSH
-                  ufw allow 80/tcp
-                  ufw allow 443/tcp
-                  ufw allow 443/udp
-                  ufw --force enable
-
-                  echo "==> Swap (helps the PDF worker and image builds on a small server)"
-                  if ! swapon --show | grep -q .; then
-                    fallocate -l 4G /swapfile
-                    chmod 600 /swapfile
-                    mkswap /swapfile
-                    swapon /swapfile
-                    echo '/swapfile none swap sw 0 0' >> /etc/fstab
-                  fi
-
-                  echo "==> Infisical CLI"
-                  curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash
-                  apt-get -o DPkg::Lock::Timeout=600 update && apt-get -o DPkg::Lock::Timeout=600 install -y infisical
-
-                  echo "==> Deploy user"
-                  id deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/bash deploy
-                  usermod -aG docker deploy
-                  echo 'd /run/buildcost 0700 deploy deploy -' > /etc/tmpfiles.d/buildcost.conf
-                  systemd-tmpfiles --create /etc/tmpfiles.d/buildcost.conf
-
-                  echo "==> Settings folder"
-                  install -d -m 0750 -o root -g deploy /etc/buildcost
-                  install -d -m 0755 -o deploy -g deploy /etc/buildcost/sites
-                  if [[ -f /etc/buildcost/aws.env ]]; then
-                    chown root:deploy /etc/buildcost/aws.env
-                    chmod 0640 /etc/buildcost/aws.env
-                  fi
-                  if [[ "${PREPARE_ONLY:-0}" == 1 ]]; then
-                    echo "==> Prepared. Run 'sudo buildcost-setup' to connect Infisical and GitHub."
-                    exit 0
-                  fi
-                  echo "==> Infisical machine identity (input is hidden)"
-                  if [[ ! -s /etc/buildcost/infisical.env ]]; then
-                    read -rp  "Infisical project id: " project_id
-                    read -rsp "Machine identity client id: " client_id; echo
-                    read -rsp "Machine identity client secret: " client_secret; echo
-                    umask 027
-                    cat > /etc/buildcost/infisical.env <<ENVFILE
-                  INFISICAL_PROJECT_ID=${project_id}
-                  INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=${client_id}
-                  INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=${client_secret}
-                  ENVFILE
-                    chown root:deploy /etc/buildcost/infisical.env
-                    chmod 0640 /etc/buildcost/infisical.env
-                  else
-                    echo "/etc/buildcost/infisical.env already exists, keeping it"
-                  fi
-
-                  echo "==> GitHub Actions runner"
-                  RUNNER_DIR=/home/deploy/actions-runner
-                  if [[ ! -f "$RUNNER_DIR/.runner" ]]; then
-                    case "$(uname -m)" in
-                      aarch64|arm64) arch=arm64 ;;
-                      x86_64) arch=x64 ;;
-                      *) echo "unsupported CPU $(uname -m)" >&2; exit 1 ;;
-                    esac
-                    version=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/^v//')
-                    sudo -u deploy mkdir -p "$RUNNER_DIR"
-                    curl -fsSL "https://github.com/actions/runner/releases/download/v${version}/actions-runner-linux-${arch}-${version}.tar.gz" \
-                      | sudo -u deploy tar -xz -C "$RUNNER_DIR"
-                    "$RUNNER_DIR/bin/installdependencies.sh"
-                    read -rsp "GitHub runner registration token: " runner_token; echo
-                    sudo -u deploy "$RUNNER_DIR/config.sh" --unattended --url "$REPO_URL" --token "$runner_token" \
-                      --name "$(hostname)" --labels buildcost --work _work --replace
-                    (cd "$RUNNER_DIR" && ./svc.sh install deploy && ./svc.sh start)
-                  else
-                    echo "runner already registered, keeping it"
-                  fi
-
-                  echo "==> Done. Tell Claude the server is ready so deploys can be switched on."
-              - |
-                BUILDCOST_SETUP_EOF
-                chmod 0755 /usr/local/sbin/buildcost-setup
-                # The fixed public IP is attached just after the server starts; wait for the internet.
-                for _ in $(seq 1 60); do curl -fsS -o /dev/null https://download.docker.com && break; sleep 10; done
-                PREPARE_ONLY=1 /usr/local/sbin/buildcost-setup > /var/log/buildcost-prepare.log 2>&1 \
-                  || echo "first-boot preparation failed; see /var/log/buildcost-prepare.log" >&2
-
-  PublicIp:
-    Type: AWS::EC2::EIP
-    Properties:
-      Domain: vpc
-      InstanceId: !Ref Server
-      Tags: [{ Key: Name, Value: buildcost }]
-
-  # Gross usage, before credits: tells you how fast the credits are going.
-  UsageBudget:
+  MonthlyBudget:
     Type: AWS::Budgets::Budget
     Properties:
       Budget:
-        BudgetName: !Sub ${AWS::StackName}-usage-before-credits
+        BudgetName: !Sub ${AWS::StackName}-monthly
         BudgetType: COST
         TimeUnit: MONTHLY
-        BudgetLimit: { Amount: !Ref MonthlyUsageBudgetUSD, Unit: USD }
-        CostTypes: { IncludeCredit: false, IncludeRefund: false }
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUSD, Unit: USD }
       NotificationsWithSubscribers:
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
         - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
-  # Money actually charged after credits: the first email means the credits are used up.
-  RealChargesBudget:
-    Type: AWS::Budgets::Budget
-    Properties:
-      Budget:
-        BudgetName: !Sub ${AWS::StackName}-real-charges
-        BudgetType: COST
-        TimeUnit: MONTHLY
-        BudgetLimit: { Amount: 1, Unit: USD }
-        CostTypes: { IncludeCredit: true, IncludeRefund: true }
-      NotificationsWithSubscribers:
-        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
 
 Outputs:
   ServerIp:
-    Description: Point the domain's A records (staging and @) here.
-    Value: !Ref PublicIp
-  ShellLink:
-    Description: Opens a browser shell on the server (Session Manager). Then run sudo buildcost-setup.
-    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Server}?region=${AWS::Region}
+    Description: Point the domain's A record (@) here.
+    Value: !GetAtt PublicIp.IpAddress
+  Shell:
+    Description: >-
+      In the Lightsail console open buildcost-server and choose Connect using SSH, then run
+      sudo buildcost-setup.
+    Value: buildcost-server
   BackupBucket:
-    Description: Private bucket that receives the nightly database dumps and uploaded files.
-    Value: !Ref BackupBucket
+    Description: >-
+      Bucket for the nightly backups. Create an access key for it on its Permissions tab and put
+      the two values in Infisical as BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY.
+    Value: !Sub buildcost-backups-${AWS::AccountId}

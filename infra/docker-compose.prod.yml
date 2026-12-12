@@ -1,8 +1,8 @@
-# Staging and production stack for one server.
+# Production stack (the only environment; there is no staging).
 # Run through infra/deploy/deploy.sh, which exports secrets from Infisical to a file in /run
-# and starts this file as project buildcost-<env>. Nothing here publishes a port: the shared
+# and starts this file as project buildcost-production. Nothing here publishes a port: the shared
 # Caddy in infra/edge reaches api and web over the buildcost-edge network.
-name: buildcost-${DEPLOY_ENV:?set DEPLOY_ENV to staging or production}
+name: buildcost-${DEPLOY_ENV:?set DEPLOY_ENV to production}
 
 x-backend: &backend
   build:
@@ -107,9 +107,9 @@ services:
       PGDATABASE: buildcost
       PGPASSWORD: ${POSTGRES_PASSWORD}
       BACKUP_KEEP_DAYS: "14"
-      # Off-site copy. On AWS the stack in infra/aws creates the bucket and deploy.sh fills these
-      # from /etc/buildcost/aws.env; the server's role is the credential, so the keys stay empty.
-      # Another S3-compatible store (e.g. Backblaze B2) works with provider Other, an endpoint and keys.
+      # Off-site copy. On AWS the stack in infra/aws creates a Lightsail bucket and deploy.sh fills
+      # the bucket and region from /etc/buildcost/aws.env. The access key for that bucket comes from
+      # Infisical. Another S3-compatible store (e.g. Backblaze B2) works with provider Other and an endpoint.
       BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
       RCLONE_CONFIG_OFFSITE_TYPE: s3
       RCLONE_CONFIG_OFFSITE_PROVIDER: ${BACKUP_S3_PROVIDER:-AWS}

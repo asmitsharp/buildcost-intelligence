@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -88,7 +87,6 @@ jobs:
       - name: Front door config is valid
         run: |
           mkdir -p /tmp/sites
-          infra/deploy/caddy-site.sh staging staging.example.in > /tmp/sites/staging.caddy
           infra/deploy/caddy-site.sh production example.in > /tmp/sites/production.caddy
           docker run --rm -v "$PWD/infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro" -v /tmp/sites:/etc/caddy/sites:ro \
             caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -108,22 +106,12 @@ jobs:
           pip install --quiet cfn-lint
           cfn-lint --regions ap-south-1 -- infra/aws/buildcost-server.yaml
 
-  # Deploys run on the server's own runner (label "buildcost") and only after every check passes.
-  # They stay off until the repository variable DEPLOY_ENABLED is set to true.
-  deploy-staging:
-    name: Deploy staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
-    needs: [api, worker, web, images, aws]
-    runs-on: [self-hosted, buildcost]
-    environment: staging
-    concurrency: deploy-staging
-    steps:
-      - uses: actions/checkout@v4
-      - run: infra/deploy/deploy.sh staging
-
+  # One environment: every push to main deploys production on the server's own runner
+  # (label "buildcost"), only after every check passes. It stays off until the repository
+  # variable DEPLOY_ENABLED is set to true.
   deploy-production:
     name: Deploy production
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.DEPLOY_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     needs: [api, worker, web, images, aws]
     runs-on: [self-hosted, buildcost]
     environment: production

@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Builds and starts one environment on this server. GitHub Actions runs it on the server's
-# runner; you can also run it by hand as user "deploy" from the repository root:
-#   infra/deploy/deploy.sh staging
-#   infra/deploy/deploy.sh production
-# Secrets come from Infisical into a file in /run (memory only) that is deleted afterwards.
+# Builds and starts production on this server. There is one environment only: no staging.
+# GitHub Actions runs it on the server's runner after every push to main; you can also run it
+# by hand as user "deploy" from the repository root:
+#   infra/deploy/deploy.sh
+# Secrets come from Infisical's "prod" environment into a file in /run (memory only) that is
+# deleted afterwards.
 set -euo pipefail
-ENV_NAME="${1:?usage: deploy.sh <staging|production>}"
-case "$ENV_NAME" in staging|production) ;; *) echo "unknown environment $ENV_NAME" >&2; exit 2 ;; esac
-
-# Infisical's default environment slugs are "staging" and "prod".
-INFISICAL_ENV="$ENV_NAME"; [[ "$ENV_NAME" == production ]] && INFISICAL_ENV=prod
+ENV_NAME="${1:-production}"
+[[ "$ENV_NAME" == production ]] || { echo "only the production environment exists (got $ENV_NAME)" >&2; exit 2; }
+INFISICAL_ENV=prod
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMPOSE=(docker compose -f "$ROOT/infra/docker-compose.prod.yml")
@@ -26,7 +25,7 @@ umask 077
 infisical export --projectId="$INFISICAL_PROJECT_ID" --env="$INFISICAL_ENV" --format=dotenv --silent > "$ENV_FILE"
 unset INFISICAL_TOKEN INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET
 
-# On AWS the stack writes the backup bucket and region to /etc/buildcost/aws.env.
+# On AWS the stack writes the backup bucket name and region to /etc/buildcost/aws.env.
 # Any key that Infisical leaves unset or empty is taken from there.
 if [[ -r /etc/buildcost/aws.env ]]; then
   while IFS='=' read -r key value; do
@@ -41,7 +40,7 @@ fi
 site_url=$(sed -n 's/^PUBLIC_SITE_URL=//p' "$ENV_FILE" | tail -n1 | tr -d "\"'")
 DOMAIN=${site_url#https://}; DOMAIN=${DOMAIN%%/*}
 if [[ "$site_url" != https://* || ! "$DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
-  echo "PUBLIC_SITE_URL in Infisical must look like https://staging.example.in (got '$site_url')" >&2
+  echo "PUBLIC_SITE_URL in Infisical must look like https://buildcost.in (got '$site_url')" >&2
   exit 1
 fi
 

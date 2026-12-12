@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Fills the generated secrets for one Infisical environment with fresh random values.
+# Fills the generated secrets in Infisical's "prod" environment with fresh random values.
 # Run it yourself after `infisical login`, from any machine with the Infisical CLI:
-#   infra/deploy/seed-secrets.sh <project-id> staging
-#   infra/deploy/seed-secrets.sh <project-id> prod
+#   infra/deploy/seed-secrets.sh <project-id>
 # It never prints the values and skips any key that already has one.
 set -euo pipefail
-project_id="${1:?usage: seed-secrets.sh <infisical-project-id> <staging|prod>}"
-env_slug="${2:?usage: seed-secrets.sh <infisical-project-id> <staging|prod>}"
+project_id="${1:?usage: seed-secrets.sh <infisical-project-id> [env-slug]}"
+env_slug="${2:-prod}"
 
 existing=$(infisical export --projectId="$project_id" --env="$env_slug" --format=dotenv --silent 2>/dev/null | cut -d= -f1 || true)
 for key in POSTGRES_PASSWORD AUTH_SESSION_SECRET ADMIN_API_KEY WORKER_API_KEY STORAGE_SIGNING_SECRET; do

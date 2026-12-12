@@ -1,7 +1,7 @@
 # Staging and production stack for one server.
 # Run through infra/deploy/deploy.sh, which exports secrets from Infisical to a file in /run
-# and starts this file as project buildcost-<env>. Nothing here publishes a port: the
-# Cloudflare tunnel connects out to Cloudflare and forwards visitors to caddy.
+# and starts this file as project buildcost-<env>. Nothing here publishes a port: the shared
+# Caddy in infra/edge reaches api and web over the buildcost-edge network.
 name: buildcost-${DEPLOY_ENV:?set DEPLOY_ENV to staging or production}
 
 x-backend: &backend
@@ -51,6 +51,10 @@ services:
       DATABASE_URL: postgres://buildcost:${POSTGRES_PASSWORD}@postgres:5432/buildcost?sslmode=disable
     volumes:
       - blobs:/data/blobs
+    networks:
+      default: {}
+      edge:
+        aliases: ["${DEPLOY_ENV}-api"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/healthz', timeout=3).status == 200 else 1)"]
       interval: 15s
@@ -85,29 +89,11 @@ services:
         NEXT_PUBLIC_CONTACT_ADDRESS: ${CONTACT_ADDRESS:-}
     image: buildcost-web:${DEPLOY_ENV}
     restart: unless-stopped
+    networks:
+      default: {}
+      edge:
+        aliases: ["${DEPLOY_ENV}-web"]
     mem_limit: 512m
-
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-    depends_on:
-      api:
-        condition: service_healthy
-      web:
-        condition: service_started
-    mem_limit: 128m
-
-  tunnel:
-    image: cloudflare/cloudflared:latest
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN missing from Infisical}
-    restart: unless-stopped
-    depends_on:
-      - caddy
-    mem_limit: 128m
 
   backup:
     build:
@@ -120,19 +106,30 @@ services:
       PGUSER: buildcost
       PGDATABASE: buildcost
       PGPASSWORD: ${POSTGRES_PASSWORD}
-      BACKUP_BUCKET: ${S3_BUCKET:?S3_BUCKET missing from Infisical}
       BACKUP_KEEP_DAYS: "14"
-      RCLONE_CONFIG_R2_TYPE: s3
-      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-      RCLONE_CONFIG_R2_ENDPOINT: ${S3_ENDPOINT}
-      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
-      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+      # Off-site copy (optional): any S3-compatible bucket, e.g. Backblaze B2's free 10 GB.
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: Other
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "true"
+    volumes:
+      - backups:/backups
+      - blobs:/data/blobs:ro
     depends_on:
       postgres:
         condition: service_healthy
     mem_limit: 256m
 
+networks:
+  edge:
+    name: buildcost-edge
+    external: true
+
 volumes:
   pg_data:
   blobs:
+  backups:

@@ -1,0 +1,3 @@
+# Each environment's site block is written by infra/deploy/deploy.sh into /etc/caddy/sites.
+# Caddy gets and renews HTTPS certificates for those domains by itself.
+import /etc/caddy/sites/*.caddy

@@ -1,23 +1,37 @@
 #!/bin/sh
-# Nightly Postgres backup to the environment's R2 bucket under backups/<env>/.
+# Nightly backup of one environment: a Postgres dump plus the uploaded files.
+# Dumps are kept on the server in /backups for BACKUP_KEEP_DAYS days. When BACKUP_S3_BUCKET
+# is set, the dump and the files are also copied off the server to that bucket under
+# backups/<env>/ and files/<env>/.
 #   backup.sh loop   run forever, one backup a day after 02:30 (container default)
 #   backup.sh now    take one backup immediately
 # Restore: see infra/deploy/README.md.
 set -eu
 
-: "${DEPLOY_ENV:?}" "${BACKUP_BUCKET:?}"
+: "${DEPLOY_ENV:?}"
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
-DEST="r2:${BACKUP_BUCKET}/backups/${DEPLOY_ENV}"
+LOCAL_DIR="/backups"
+OFFSITE=""
+if [ -n "${BACKUP_S3_BUCKET:-}" ] && [ -n "${BACKUP_S3_ENDPOINT:-}" ]; then
+  OFFSITE="offsite:${BACKUP_S3_BUCKET}"
+fi
 
 take_backup() {
   stamp=$(date +%Y-%m-%dT%H%M)
-  file="/tmp/buildcost-${DEPLOY_ENV}-${stamp}.dump"
+  file="${LOCAL_DIR}/buildcost-${DEPLOY_ENV}-${stamp}.dump"
   echo "[backup] dumping database to ${file}"
   pg_dump --format=custom --no-owner --file="$file"
-  rclone copyto "$file" "${DEST}/${stamp}.dump"
-  rm -f "$file"
-  echo "[backup] uploaded ${DEST}/${stamp}.dump; removing copies older than ${KEEP_DAYS} days"
-  rclone delete --min-age "${KEEP_DAYS}d" "$DEST"
+  find "$LOCAL_DIR" -name 'buildcost-*.dump' -mtime +"$KEEP_DAYS" -delete
+  if [ -z "$OFFSITE" ]; then
+    echo "[backup] no off-site bucket set; kept on this server only"
+    return 0
+  fi
+  rclone copyto "$file" "${OFFSITE}/backups/${DEPLOY_ENV}/${stamp}.dump"
+  rclone delete --min-age "${KEEP_DAYS}d" "${OFFSITE}/backups/${DEPLOY_ENV}"
+  if [ -d /data/blobs ]; then
+    rclone sync /data/blobs "${OFFSITE}/files/${DEPLOY_ENV}"
+  fi
+  echo "[backup] copied database and files off the server"
 }
 
 case "${1:-loop}" in

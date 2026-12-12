@@ -6,15 +6,18 @@ import type {
   ConfirmationDecision,
   DocumentRevisionRecord,
   GateResult,
+  HouseGeometry,
   InvoiceRecord,
   Location,
   MarketQuote,
   ProjectRecord,
+  QuantityCoverage,
   RateBenchmark,
   RazorpayOrder,
   ReportRecord,
   StagingRecord,
   SupportTicket,
+  TakeoffResult,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
@@ -229,13 +232,28 @@ export async function confirmProject(
   projectId: string,
   decisions: ConfirmationDecision[],
   presentChecklistCodes: Record<string, boolean>,
-): Promise<{ project: ProjectRecord; gate_result: GateResult; findings: AuditFinding[] }> {
+  houseGeometry?: HouseGeometry | null,
+): Promise<{
+  project: ProjectRecord;
+  gate_result: GateResult;
+  findings: AuditFinding[];
+  coverage?: QuantityCoverage;
+  takeoff?: TakeoffResult | null;
+}> {
   return reqJSON(`/projects/${projectId}/confirm`, {
     method: "POST",
     body: JSON.stringify({
       decisions,
       present_checklist_codes: presentChecklistCodes,
+      ...(houseGeometry ? { house_geometry: houseGeometry } : {}),
     }),
+  });
+}
+
+export async function previewTakeoff(projectId: string, geometry: HouseGeometry): Promise<TakeoffResult> {
+  return reqJSON(`/projects/${projectId}/takeoff/preview`, {
+    method: "POST",
+    body: JSON.stringify(geometry),
   });
 }
 

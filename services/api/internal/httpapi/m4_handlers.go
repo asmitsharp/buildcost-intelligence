@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/buildcost/api/internal/config"
 	"io"
 	"net/http"
 	"os"
@@ -21,9 +22,9 @@ import (
 )
 
 const (
-	defaultAdminAPIKey      = "buildcost-dev-admin"
-	defaultRazorpaySecret   = "rzp_webhook_dev_secret"
-	marketBoardDisclaimer   = "Estimated Market Reference — Not a Binding Dealer Quote. Indicative retail bands aggregated across multiple city observations; actual dealer billing varies by brand, lead distance, unloading, and GST."
+	defaultAdminAPIKey    = "buildcost-dev-admin"
+	defaultRazorpaySecret = "rzp_webhook_dev_secret"
+	marketBoardDisclaimer = "Estimated Market Reference — Not a Binding Dealer Quote. Indicative retail bands aggregated across multiple city observations; actual dealer billing varies by brand, lead distance, unloading, and GST."
 )
 
 func adminAPIKey() string {
@@ -189,8 +190,26 @@ func (s *Server) handleCreateRazorpayOrder(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	rzp := billing.RazorpayClient{KeyID: os.Getenv("RAZORPAY_KEY_ID"), KeySecret: os.Getenv("RAZORPAY_KEY_SECRET"), BaseURL: os.Getenv("RAZORPAY_API_BASE")}
 	orderID := "order_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:14]
 	ord := billing.BuildRazorpayOrder(proj.ID, proj.ProjectCode, orderID, os.Getenv("RAZORPAY_KEY_ID"), quote, time.Now().UTC())
+	if rzp.Configured() {
+		realID, err := rzp.CreateOrder(r.Context(), ord)
+		if err != nil {
+			s.logger.Error("razorpay order creation failed", "project_id", proj.ID, "error", err)
+			writeProblem(w, http.StatusBadGateway, "Payment Provider Error", "could not start checkout, please try again")
+			return
+		}
+		ord.OrderID = realID
+		if strings.HasPrefix(rzp.KeyID, "rzp_live_") {
+			ord.Mode = "LIVE"
+		} else {
+			ord.Mode = "TEST"
+		}
+	} else if config.IsProduction() {
+		writeProblem(w, http.StatusServiceUnavailable, "Payments Not Configured", "Razorpay keys are missing")
+		return
+	}
 	if err := s.repo.SaveRazorpayOrder(r.Context(), ord); err != nil {
 		writeProblem(w, http.StatusInternalServerError, "Order Save Failed", err.Error())
 		return
@@ -201,19 +220,12 @@ func (s *Server) handleCreateRazorpayOrder(w http.ResponseWriter, r *http.Reques
 	resp := map[string]any{
 		"order": ord,
 	}
-	if ord.Mode == "TEST_SIMULATED" {
+	if ord.Mode == "TEST_SIMULATED" && !config.IsProduction() {
 		simPayload := fmt.Sprintf(`{"event":"payment.captured","order_id":"%s","payment_id":"pay_%s","project_id":"%s"}`, ord.OrderID, orderID[6:], proj.ID)
 		resp["test_webhook_payload"] = simPayload
 		resp["test_webhook_signature"] = billing.SignRazorpayPayload(simPayload, razorpayWebhookSecret())
 	}
 	writeJSON(w, http.StatusCreated, resp)
-}
-
-type razorpayWebhookBody struct {
-	Event     string `json:"event"`
-	OrderID   string `json:"order_id"`
-	PaymentID string `json:"payment_id"`
-	ProjectID string `json:"project_id"`
 }
 
 func (s *Server) handleRazorpayWebhook(w http.ResponseWriter, r *http.Request) {
@@ -228,8 +240,8 @@ func (s *Server) handleRazorpayWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var evt razorpayWebhookBody
-	if err := json.Unmarshal(rawBody, &evt); err != nil {
+	evt, err := billing.ParseRazorpayWebhook(rawBody)
+	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "Invalid Webhook JSON", err.Error())
 		return
 	}
@@ -241,6 +253,13 @@ func (s *Server) handleRazorpayWebhook(w http.ResponseWriter, r *http.Request) {
 	ord, err := s.repo.GetRazorpayOrder(r.Context(), evt.OrderID)
 	if err != nil {
 		writeProblem(w, http.StatusNotFound, "Order Not Found", err.Error())
+		return
+	}
+	// Decision: a payment only counts when its amount and currency match the order we created.
+	// Reason: a captured payment for a smaller amount on the same order must not unlock the report.
+	if evt.AmountPaise > 0 && (evt.AmountPaise != ord.AmountPaise || (evt.Currency != "" && evt.Currency != "INR")) {
+		s.logger.Warn("razorpay webhook amount mismatch", "order_id", ord.OrderID, "paid", evt.AmountPaise, "expected", ord.AmountPaise)
+		writeProblem(w, http.StatusUnprocessableEntity, "Amount Mismatch", "paid amount does not match the order")
 		return
 	}
 	proj, err := s.repo.GetProject(r.Context(), ord.ProjectID)

@@ -113,6 +113,35 @@ func TestHTTPAPIGoogleAuthAndOwnershipIsolation(t *testing.T) {
 		t.Fatalf("expected 403 when Bob accesses Alice's project, got %d", rec.Code)
 	}
 
+	// Bob is also blocked from every other route on Alice's project (not only GET /projects/{id}).
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/quote"},
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/checkout"},
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/orders/razorpay"},
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/documents/presign"},
+		{http.MethodGet, "/api/v1/projects/" + aliceProj.ID + "/documents"},
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/extract"},
+		{http.MethodGet, "/api/v1/projects/" + aliceProj.ID + "/confirmation-tasks"},
+		{http.MethodPost, "/api/v1/projects/" + aliceProj.ID + "/confirm"},
+		{http.MethodGet, "/api/v1/projects/" + aliceProj.ID + "/reports"},
+		{http.MethodGet, "/api/v1/projects/" + aliceProj.ID + "/invoice/download"},
+		{http.MethodGet, "/api/v1/projects/" + aliceProj.ID + "/tickets"},
+	} {
+		req := httptest.NewRequest(rt.method, rt.path, bytes.NewReader([]byte(`{}`)))
+		req.Header.Set("Authorization", "Bearer "+bobToken)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for Bob on %s %s, got %d", rt.method, rt.path, rec.Code)
+		}
+		anon := httptest.NewRequest(rt.method, rt.path, bytes.NewReader([]byte(`{}`)))
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, anon)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for anonymous caller on %s %s, got %d", rt.method, rt.path, rec.Code)
+		}
+	}
+
 	// Alice logs out -> token is revoked and /auth/me returns 401
 	reqLogout := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
 	reqLogout.Header.Set("Authorization", "Bearer "+aliceToken)
@@ -128,5 +157,44 @@ func TestHTTPAPIGoogleAuthAndOwnershipIsolation(t *testing.T) {
 	srv.ServeHTTP(rec, reqMe)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", rec.Code)
+	}
+}
+
+func TestWorkerRoutesRequireKeyWhenConfigured(t *testing.T) {
+	t.Setenv("WORKER_API_KEY", "worker-key-for-tests-123456789")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	blobs, _ := storage.NewLocalBlobStore(t.TempDir(), "http://localhost:8080", "test-secret")
+	srv := httpapi.New(memory.NewSeeded(), blobs, logger)
+
+	body := []byte(`{"worker_id":"w1","lease_seconds":60}`)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/internal/worker/jobs/claim", bytes.NewReader(body)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without worker key, got %d", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/worker/jobs/claim", bytes.NewReader(body))
+	req.Header.Set("X-Worker-Key", "worker-key-for-tests-123456789")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("expected worker key to be accepted, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDevShortcutsOffInProduction(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	blobs, _ := storage.NewLocalBlobStore(t.TempDir(), "http://localhost:8080", "test-secret")
+	srv := httpapi.New(memory.NewSeeded(), blobs, logger)
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/dev-google", bytes.NewReader([]byte(`{"email":"x@example.com"}`))))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected dev sign-in to be refused in production, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader([]byte(`{}`))))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected anonymous project creation to be refused in production, got %d", rec.Code)
 	}
 }

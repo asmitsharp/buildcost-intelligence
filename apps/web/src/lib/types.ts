@@ -231,3 +231,60 @@ export interface ReportRecord {
   size_bytes: number;
   created_at: string;
 }
+
+// House details used by the API to measure quantities itself (services/api/internal/takeoff).
+export interface TakeoffOpening {
+  tag: string;
+  count: number;
+  width_m: string;
+  height_m: string;
+  wall?: "EXTERNAL" | "INTERNAL";
+}
+
+export interface TakeoffRoom {
+  name: string;
+  length_m: string;
+  breadth_m: string;
+}
+
+export interface TakeoffFloor {
+  label: string;
+  floor_to_floor_height_m: string;
+  external_wall_centre_line_m: string;
+  internal_wall_length_m: string;
+  internal_wall_thickness_m: string;
+  rooms: TakeoffRoom[];
+  doors: TakeoffOpening[];
+  windows: TakeoffOpening[];
+}
+
+export interface HouseGeometry {
+  parapet_height_m: string;
+  floors: TakeoffFloor[];
+}
+
+export interface TakeoffLine {
+  wbs_code: string;
+  description: string;
+  unit: string;
+  trade_group: string;
+  quantity: string;
+  basis: string;
+  provenance: "DRAWING_TAKEOFF" | "TYPICAL_RANGE";
+}
+
+export interface TakeoffResult {
+  lines: TakeoffLine[];
+  built_up_sqm: string;
+  built_up_sqft: string;
+  assumptions: string[];
+  floors_measured: number;
+}
+
+export interface QuantityCoverage {
+  total_amount_inr: string;
+  measured_pct: string;
+  range_checked_pct: string;
+  rate_only_pct: string;
+  level: "HIGH" | "MEDIUM" | "LOW";
+}

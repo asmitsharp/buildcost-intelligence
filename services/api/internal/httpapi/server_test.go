@@ -178,6 +178,14 @@ func TestHTTPAPIEndToEndM1M2M3Workflow(t *testing.T) {
 			{RecordID: "s2", BrassMode: decimalx.BrassVolume},
 		},
 		"present_checklist_codes": map[string]bool{"CHK-03": true},
+		"house_geometry": map[string]any{
+			"floors": []map[string]any{{
+				"label":                       "Ground",
+				"external_wall_centre_line_m": "30",
+				"rooms":                       []map[string]any{{"name": "Hall", "length_m": "5", "breadth_m": "4"}},
+				"windows":                     []map[string]any{{"tag": "W1", "count": 1, "width_m": "1.2", "height_m": "1.2"}},
+			}},
+		},
 	})
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+created.ID+"/confirm", bytes.NewReader(confirmBody)))
@@ -188,8 +196,22 @@ func TestHTTPAPIEndToEndM1M2M3Workflow(t *testing.T) {
 		Project    store.ProjectRecord  `json:"project"`
 		GateResult qa.GateResult        `json:"gate_result"`
 		Findings   []audit.AuditFinding `json:"findings"`
+		Assessed   []audit.AssessedItem `json:"assessed_items"`
+		Coverage   struct {
+			Level string `json:"level"`
+		} `json:"coverage"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &confResp)
+	// Brickwork is now measured by BuildCost (20.2 m3 from the house details), not copied from the quote.
+	measured := false
+	for _, a := range confResp.Assessed {
+		if a.WBSCode == "WBS-07.01" && a.ProvenanceBadge == "DRAWING_TAKEOFF" && a.Quantity.Equal(decimalx.D("20.2")) {
+			measured = true
+		}
+	}
+	if !measured || confResp.Coverage.Level == "" {
+		t.Fatalf("expected brickwork measured from house details and a coverage level, got %+v / %q", confResp.Assessed, confResp.Coverage.Level)
+	}
 	if !confResp.GateResult.Passed || confResp.Project.Status != project.StatusSnapshotFrozen || len(confResp.Findings) == 0 {
 		t.Fatalf("expected SNAPSHOT_FROZEN with audit findings, got status=%s gate=%+v findings=%d", confResp.Project.Status, confResp.GateResult, len(confResp.Findings))
 	}

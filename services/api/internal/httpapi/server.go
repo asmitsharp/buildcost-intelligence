@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/buildcost/api/internal/config"
+	"github.com/buildcost/api/internal/takeoff"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,7 +15,6 @@ import (
 	"github.com/buildcost/api/internal/auth"
 	"github.com/buildcost/api/internal/billing"
 	"github.com/buildcost/api/internal/calc/audit"
-	"github.com/buildcost/api/internal/calc/decimalx"
 	"github.com/buildcost/api/internal/document"
 	"github.com/buildcost/api/internal/jobs"
 	"github.com/buildcost/api/internal/project"
@@ -52,9 +53,12 @@ func New(repo store.Repository, blobs storage.BlobStore, logger *slog.Logger) *S
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if origin := corsOrigin(r); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Add("Vary", "Origin")
+	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Idempotency-Key, X-Admin-Key, X-Razorpay-Signature")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Idempotency-Key, X-Admin-Key, X-Razorpay-Signature, X-Worker-Key")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -84,41 +88,42 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/admin/jobs", s.requireAdmin(s.handleListJobs))
 	s.mux.HandleFunc("POST /api/v1/admin/jobs/{id}/retry", s.requireAdmin(s.handleRetryJob))
 
-	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
-	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/quote", s.handleQuoteProject)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/checkout", s.handleDevCheckout)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/orders/razorpay", s.handleCreateRazorpayOrder)
+	s.mux.HandleFunc("POST /api/v1/projects", s.requireSignInInProduction(s.handleCreateProject))
+	s.mux.HandleFunc("GET /api/v1/projects", s.requireSignInInProduction(s.handleListProjects))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}", s.withProjectAccess(s.handleGetProject))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/quote", s.withProjectAccess(s.handleQuoteProject))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/checkout", s.withProjectAccess(s.handleDevCheckout))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/orders/razorpay", s.withProjectAccess(s.handleCreateRazorpayOrder))
 	s.mux.HandleFunc("POST /api/v1/webhooks/razorpay", s.handleRazorpayWebhook)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/invoice/download", s.handleDownloadInvoice)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/free-rerun", s.handleFreeRerun)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/tickets", s.handleCreateTicket)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/tickets", s.handleListTickets)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/invoice/download", s.withProjectAccess(s.handleDownloadInvoice))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/free-rerun", s.withProjectAccess(s.handleFreeRerun))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/tickets", s.withProjectAccess(s.handleCreateTicket))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/tickets", s.withProjectAccess(s.handleListTickets))
 
 	// Document Presign, Upload/Download, Commit, Precheck & Extraction
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/presign", s.handlePresignDocumentUpload)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/presign", s.withProjectAccess(s.handlePresignDocumentUpload))
 	s.mux.HandleFunc("PUT /api/v1/storage/upload/{token}", s.handleStorageUpload)
 	s.mux.HandleFunc("GET /api/v1/storage/download/{token}", s.handleStorageDownload)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/commit", s.handleCommitDocument)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/documents", s.handleListDocuments)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/precheck", s.handleRunPrecheck)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/extract", s.handleTriggerExtraction)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/commit", s.withProjectAccess(s.handleCommitDocument))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/documents", s.withProjectAccess(s.handleListDocuments))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/precheck", s.withProjectAccess(s.handleRunPrecheck))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/extract", s.withProjectAccess(s.handleTriggerExtraction))
 
 	// Python Worker Queue Bridge
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/claim", s.handleWorkerClaimJob)
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/complete", s.handleWorkerCompleteJob)
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/fail", s.handleWorkerFailJob)
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/claim", s.requireWorker(s.handleWorkerClaimJob))
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/complete", s.requireWorker(s.handleWorkerCompleteJob))
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/fail", s.requireWorker(s.handleWorkerFailJob))
 
 	// Customer Guided Confirmation & Scale Calibration
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/confirmation-tasks", s.handleGetConfirmationTasks)
-	s.mux.HandleFunc("PATCH /api/v1/revisions/{id}/calibrate", s.handleCalibrateRevision)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/confirm", s.handleConfirmProject)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/confirmation-tasks", s.withProjectAccess(s.handleGetConfirmationTasks))
+	s.mux.HandleFunc("PATCH /api/v1/revisions/{id}/calibrate", s.withRevisionAccess(s.handleCalibrateRevision))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/confirm", s.withProjectAccess(s.handleConfirmProject))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/takeoff/preview", s.withProjectAccess(s.handleTakeoffPreview))
 
 	// Deliverable Report Generation & Signed Downloads (M3)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/reports/generate", s.handleGenerateReports)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports", s.handleListReports)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports/{rid}/download", s.handleDownloadReport)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/reports/generate", s.withProjectAccess(s.handleGenerateReports))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports", s.withProjectAccess(s.handleListReports))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports/{rid}/download", s.withProjectAccess(s.handleDownloadReport))
 
 	s.mux.HandleFunc("POST /api/v1/calc/evaluate", s.handleCalcEvaluate)
 }
@@ -315,6 +320,12 @@ func (s *Server) handleQuoteProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDevCheckout(w http.ResponseWriter, r *http.Request) {
+	// Decision: the free "mark as paid" shortcut only exists outside production.
+	// Reason: it moved any project to PAID with no payment, so a customer could skip Razorpay.
+	if !config.DevShortcutsAllowed("ALLOW_DEV_CHECKOUT") {
+		writeProblem(w, http.StatusForbidden, "Dev Checkout Disabled", "pay through Razorpay checkout")
+		return
+	}
 	id := r.PathValue("id")
 	rec, err := s.repo.GetProject(r.Context(), id)
 	if err != nil {
@@ -752,6 +763,9 @@ func (s *Server) handleCalibrateRevision(w http.ResponseWriter, r *http.Request)
 type confirmProjectRequest struct {
 	Decisions             []staging.ConfirmationDecision `json:"decisions"`
 	PresentChecklistCodes map[string]bool                `json:"present_checklist_codes"`
+	// HouseGeometry lets BuildCost measure quantities itself. Without it, only rates and
+	// scope are checked and the report says so.
+	HouseGeometry *takeoff.HouseGeometry `json:"house_geometry,omitempty"`
 }
 
 func (s *Server) handleConfirmProject(w http.ResponseWriter, r *http.Request) {
@@ -803,33 +817,19 @@ func (s *Server) handleConfirmProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cityRates, _ := s.repo.ListCityRates(r.Context(), proj.CityName)
-	rateByWBS := make(map[string]decimal.Decimal, len(cityRates))
-	for _, cr := range cityRates {
-		if cr.WBSCode != "" {
-			rateByWBS[cr.WBSCode] = cr.RateINR
+	var tk *takeoff.Result
+	if req.HouseGeometry != nil {
+		res, err := takeoff.Compute(*req.HouseGeometry)
+		if err != nil {
+			writeProblem(w, http.StatusUnprocessableEntity, "House Details Incomplete", err.Error())
+			return
 		}
+		tk = &res
 	}
-	assessedItems := make([]audit.AssessedItem, 0, len(contractorItems))
+	assessedItems, coverage := takeoff.AssessContractorItems(contractorItems, s.cityRateMap(r, proj.CityName), tk)
 	abstractTotal := decimal.Zero
-	for i, c := range contractorItems {
-		benchRate := c.RateINR
-		if br, ok := rateByWBS[c.WBSCode]; ok {
-			benchRate = br
-		}
-		amt := decimalx.Round2(c.Quantity.Mul(benchRate))
-		abstractTotal = abstractTotal.Add(amt)
-		assessedItems = append(assessedItems, audit.AssessedItem{
-			ItemID:          fmt.Sprintf("A-%d", i+1),
-			WBSCode:         c.WBSCode,
-			Description:     c.Description,
-			Unit:            c.Unit,
-			TradeGroup:      "OTHER",
-			Quantity:        c.Quantity,
-			RateINR:         benchRate,
-			AmountINR:       amt,
-			ProvenanceBadge: "USER_CONFIRMED",
-		})
+	for _, a := range assessedItems {
+		abstractTotal = abstractTotal.Add(a.AmountINR)
 	}
 
 	findings := audit.RunAudit(contractorItems, assessedItems, req.PresentChecklistCodes)
@@ -852,6 +852,7 @@ func (s *Server) handleConfirmProject(w http.ResponseWriter, r *http.Request) {
 		AssessedItems:        assessedItems,
 		Findings:             findings,
 		DisclaimerText:       "Automated Software Cost Assessment generated by BuildCost Intelligence (IS1200_V1).",
+		QuantityCoverage:     coverage,
 	})
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "QA Gate Error", err.Error())
@@ -875,7 +876,37 @@ func (s *Server) handleConfirmProject(w http.ResponseWriter, r *http.Request) {
 		"findings":         findings,
 		"contractor_items": contractorItems,
 		"assessed_items":   assessedItems,
+		"takeoff":          tk,
+		"coverage":         coverage,
 	})
+}
+
+// cityRateMap returns the benchmark rate per WBS code for a city.
+func (s *Server) cityRateMap(r *http.Request, city string) map[string]decimal.Decimal {
+	cityRates, _ := s.repo.ListCityRates(r.Context(), city)
+	out := make(map[string]decimal.Decimal, len(cityRates))
+	for _, cr := range cityRates {
+		if cr.WBSCode != "" {
+			out[cr.WBSCode] = cr.RateINR
+		}
+	}
+	return out
+}
+
+// handleTakeoffPreview measures a house description without changing the project, so the
+// customer sees their quantities (and any missing details) while filling the form.
+func (s *Server) handleTakeoffPreview(w http.ResponseWriter, r *http.Request) {
+	var g takeoff.HouseGeometry
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&g); err != nil {
+		writeProblem(w, http.StatusBadRequest, "Invalid House Details", err.Error())
+		return
+	}
+	res, err := takeoff.Compute(g)
+	if err != nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "House Details Incomplete", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGenerateReports(w http.ResponseWriter, r *http.Request) {

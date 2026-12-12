@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/buildcost/api/internal/config"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,10 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := config.ValidateProduction(); err != nil {
+		logger.Error("unsafe production configuration", "error", err)
+		os.Exit(1)
+	}
 
 	var repo store.Repository
 	var pool *pgxpool.Pool
@@ -73,7 +78,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10 * time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	logger.Info("server shutdown complete")

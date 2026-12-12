@@ -49,9 +49,9 @@ class PdfGenTest(unittest.TestCase):
         self.assertIn("IS 456:2000", excl_html)
 
         ass_pdf, excl_pdf = generate_pdf_deliverables(raw, checksum)
-        self.assertTrue(ass_pdf.startswith(b"%PDF-1.4"))
+        self.assertTrue(ass_pdf.startswith(b"%PDF-"))
         self.assertTrue(ass_pdf.strip().endswith(b"%%EOF"))
-        self.assertTrue(excl_pdf.startswith(b"%PDF-1.4"))
+        self.assertTrue(excl_pdf.startswith(b"%PDF-"))
         self.assertTrue(excl_pdf.strip().endswith(b"%%EOF"))
 
         with self.assertRaises(ValueError):

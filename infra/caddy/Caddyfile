@@ -1,0 +1,33 @@
+# One origin for the site and the API, so the browser never makes cross-site calls.
+# TLS ends at Cloudflare; the tunnel reaches this container over the private Docker network.
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Uploads go straight to the bucket; this cap only covers API requests.
+	request_body {
+		max_size 30MB
+	}
+
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

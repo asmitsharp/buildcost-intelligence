@@ -75,6 +75,14 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
           <div>
             Launch Cities: Varanasi · Patna · Lucknow · Delhi · Gurgaon · Zero Contractor Commissions
           </div>
+          <nav aria-label="Policies" style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px", fontSize: 14 }}>
+            <Link href="/#pricing">Pricing</Link>
+            <Link href="/terms">Terms</Link>
+            <Link href="/privacy">Privacy</Link>
+            <Link href="/refunds">Refunds</Link>
+            <Link href="/shipping">Delivery</Link>
+            <Link href="/contact">Contact</Link>
+          </nav>
         </div>
       </footer>
     </>

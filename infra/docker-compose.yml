@@ -62,9 +62,11 @@ services:
     environment:
       PORT: "8080"
       DATABASE_URL: "postgres://buildcost:buildcost_dev_password@postgres:5432/buildcost?sslmode=disable"
-      S3_ENDPOINT: "http://minio:9000"
-      S3_BUCKET_UPLOADS: "buildcost-uploads"
-      S3_BUCKET_REPORTS: "buildcost-reports"
+      # Local dev keeps files on a shared volume; set S3_ENDPOINT, S3_BUCKET and keys to use a bucket.
+      BLOB_DIR: "/data/blobs"
+      PUBLIC_API_URL: "http://localhost:8080"
+    volumes:
+      - blobs:/data/blobs
     ports:
       - "8080:8080"
 
@@ -78,7 +80,9 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: "postgres://buildcost:buildcost_dev_password@postgres:5432/buildcost?sslmode=disable"
-      S3_ENDPOINT: "http://minio:9000"
+      BLOB_DIR: "/data/blobs"
+    volumes:
+      - blobs:/data/blobs
 
   web:
     build:
@@ -95,3 +99,4 @@ services:
 volumes:
   pg_data:
   minio_data:
+  blobs:

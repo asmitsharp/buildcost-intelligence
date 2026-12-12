@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Builds and starts one environment on this server. GitHub Actions runs it on the server's
+# runner; you can also run it by hand as user "deploy" from the repository root:
+#   infra/deploy/deploy.sh staging
+#   infra/deploy/deploy.sh production
+# Secrets come from Infisical into a file in /run (memory only) that is deleted afterwards.
+set -euo pipefail
+ENV_NAME="${1:?usage: deploy.sh <staging|production>}"
+case "$ENV_NAME" in staging|production) ;; *) echo "unknown environment $ENV_NAME" >&2; exit 2 ;; esac
+
+# Infisical's default environment slugs are "staging" and "prod".
+INFISICAL_ENV="$ENV_NAME"; [[ "$ENV_NAME" == production ]] && INFISICAL_ENV=prod
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+COMPOSE=(docker compose -f "$ROOT/infra/docker-compose.prod.yml")
+
+set -a; . /etc/buildcost/infisical.env; set +a
+INFISICAL_TOKEN=$(infisical login --method=universal-auth --silent --plain)
+export INFISICAL_TOKEN
+
+ENV_FILE="/run/buildcost/${ENV_NAME}.env"
+trap 'rm -f "$ENV_FILE"' EXIT
+umask 077
+infisical export --projectId="$INFISICAL_PROJECT_ID" --env="$INFISICAL_ENV" --format=dotenv --silent > "$ENV_FILE"
+unset INFISICAL_TOKEN INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET
+
+export DEPLOY_ENV="$ENV_NAME" BUILDCOST_ENV_FILE="$ENV_FILE"
+echo "==> Building and starting $ENV_NAME"
+"${COMPOSE[@]}" --env-file "$ENV_FILE" up -d --build --remove-orphans
+
+echo "==> Waiting for the API to report healthy"
+for _ in $(seq 1 40); do
+  cid=$("${COMPOSE[@]}" --env-file "$ENV_FILE" ps -q api)
+  status=$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || echo starting)
+  if [[ "$status" == healthy ]]; then
+    echo "==> $ENV_NAME is up"
+    docker image prune -f >/dev/null
+    exit 0
+  fi
+  sleep 5
+done
+echo "API did not become healthy; recent logs:" >&2
+"${COMPOSE[@]}" --env-file "$ENV_FILE" logs --tail 80 api migrate >&2
+exit 1

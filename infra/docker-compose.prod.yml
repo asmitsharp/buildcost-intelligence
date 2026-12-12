@@ -1,0 +1,138 @@
+# Staging and production stack for one server.
+# Run through infra/deploy/deploy.sh, which exports secrets from Infisical to a file in /run
+# and starts this file as project buildcost-<env>. Nothing here publishes a port: the
+# Cloudflare tunnel connects out to Cloudflare and forwards visitors to caddy.
+name: buildcost-${DEPLOY_ENV:?set DEPLOY_ENV to staging or production}
+
+x-backend: &backend
+  build:
+    context: ..
+    dockerfile: infra/docker/backend.Dockerfile
+  image: buildcost-backend:${DEPLOY_ENV}
+  env_file: ${BUILDCOST_ENV_FILE:?set BUILDCOST_ENV_FILE}
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: buildcost
+      POSTGRES_DB: buildcost
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD missing from Infisical}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buildcost -d buildcost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 1g
+
+  migrate:
+    image: migrate/migrate:v4.18.1
+    command: ["-path", "/migrations", "-database", "postgres://buildcost:${POSTGRES_PASSWORD}@postgres:5432/buildcost?sslmode=disable", "up"]
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    environment:
+      APP_ENV: production
+      ALLOWED_ORIGINS: ${PUBLIC_SITE_URL}
+      PUBLIC_API_URL: ${PUBLIC_SITE_URL}
+      DATABASE_URL: postgres://buildcost:${POSTGRES_PASSWORD}@postgres:5432/buildcost?sslmode=disable
+    volumes:
+      - blobs:/data/blobs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/healthz', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 1g
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "worker.main"]
+    environment:
+      API_URL: http://api:8080
+    volumes:
+      - blobs:/data/blobs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 1536m
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/docker/web.prod.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+        NEXT_PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:?PUBLIC_SITE_URL missing from Infisical}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_LEGAL_NAME: ${LEGAL_NAME:-}
+        NEXT_PUBLIC_CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+        NEXT_PUBLIC_CONTACT_PHONE: ${CONTACT_PHONE:-}
+        NEXT_PUBLIC_CONTACT_ADDRESS: ${CONTACT_ADDRESS:-}
+    image: buildcost-web:${DEPLOY_ENV}
+    restart: unless-stopped
+    mem_limit: 512m
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    mem_limit: 128m
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN missing from Infisical}
+    restart: unless-stopped
+    depends_on:
+      - caddy
+    mem_limit: 128m
+
+  backup:
+    build:
+      context: ./backup
+    image: buildcost-backup:${DEPLOY_ENV}
+    restart: unless-stopped
+    environment:
+      DEPLOY_ENV: ${DEPLOY_ENV}
+      PGHOST: postgres
+      PGUSER: buildcost
+      PGDATABASE: buildcost
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_BUCKET: ${S3_BUCKET:?S3_BUCKET missing from Infisical}
+      BACKUP_KEEP_DAYS: "14"
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_ENDPOINT: ${S3_ENDPOINT}
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+
+volumes:
+  pg_data:
+  blobs:

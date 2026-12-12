@@ -13,21 +13,37 @@ BOQ_LINE_RE = re.compile(
 )
 
 
+def _literal_text(data: bytes) -> str:
+    """Stdlib extractor for text drawn with Tj operators; works on damaged or hand-built PDFs."""
+    raw = data.decode("latin-1", errors="ignore")
+    chunks = re.findall(r"\(([^()]{2,200})\)\s*Tj", raw)
+    return "\n".join(chunks)
+
+
 def _extract_pdf_text_pages(data: bytes) -> tuple[list[str], bool]:
+    """Return page texts and whether the PDF looks scanned (no text anywhere).
+
+    PyMuPDF reads real PDFs; when it is missing, cannot open the file or finds no text,
+    the literal Tj extractor gets a second try before the file is treated as a scan.
+    """
+    pages: list[str] = []
     try:
         import fitz  # type: ignore
 
-        doc = fitz.open(stream=data, filetype="pdf")
-        pages = [page.get_text("text") or "" for page in doc]
-        is_scanned = all(not p.strip() for p in pages)
-        return pages, is_scanned
+        try:
+            doc = fitz.open(stream=data, filetype="pdf")
+            pages = [page.get_text("text") or "" for page in doc]
+        except Exception:
+            pages = []
     except ImportError:
-        # Deterministic stdlib PDF literal text extractor for unit testing & light vector PDFs
-        raw = data.decode("latin-1", errors="ignore")
-        chunks = re.findall(r"\(([^()]{2,200})\)\s*Tj", raw)
-        if not chunks:
-            return [""], True
-        return ["\n".join(chunks)], False
+        pages = []
+
+    if any(p.strip() for p in pages):
+        return pages, False
+    fallback = _literal_text(data)
+    if fallback.strip():
+        return [fallback], False
+    return pages or [""], True
 
 
 def parse_pdf_bytes(filename: str, data: bytes, rev_id: str) -> list[ParsedStagingRecord]:

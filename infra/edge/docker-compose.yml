@@ -1,0 +1,29 @@
+# The server's front door, shared by staging and production.
+# Caddy listens on ports 80 and 443, gets free Let's Encrypt certificates for each site,
+# and forwards to the stacks over the buildcost-edge network. deploy.sh starts it and writes
+# one site file per environment into /etc/buildcost/sites.
+name: buildcost-edge
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/buildcost/sites:/etc/caddy/sites:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    mem_limit: 256m
+
+networks:
+  edge:
+    name: buildcost-edge
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -79,6 +79,13 @@ jobs:
         run: |
           docker run --rm --entrypoint python buildcost-backend:ci -c "import weasyprint, fitz, ezdxf, worker.main; print('worker imports ok')"
           docker run --rm --entrypoint sh buildcost-backend:ci -c "test -x /usr/local/bin/api && echo 'api binary ok'"
+      - name: Front door config is valid
+        run: |
+          mkdir -p /tmp/sites
+          infra/deploy/caddy-site.sh staging staging.example.in > /tmp/sites/staging.caddy
+          infra/deploy/caddy-site.sh production example.in > /tmp/sites/production.caddy
+          docker run --rm -v "$PWD/infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro" -v /tmp/sites:/etc/caddy/sites:ro \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   # Deploys run on the server's own runner (label "buildcost") and only after every check passes.
   # They stay off until the repository variable DEPLOY_ENABLED is set to true.

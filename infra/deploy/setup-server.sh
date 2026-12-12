@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-time setup for the BuildCost server (Ubuntu 22.04 or 24.04, Arm or x86).
+# One-time setup for the BuildCost server (Ubuntu 22.04 or 24.04, x86 or Arm), for example a
+# Hostinger KVM VPS.
 # Run it yourself over SSH as a sudo user:
 #   curl -fsSLO https://raw.githubusercontent.com/<owner>/<repo>/main/infra/deploy/setup-server.sh   (or copy it over)
 #   sudo bash setup-server.sh
@@ -7,7 +8,7 @@
 #   - the Infisical project id and the machine identity's client id and client secret
 #   - a GitHub runner registration token (repo Settings > Actions > Runners > New self-hosted runner)
 # It installs Docker, the Infisical CLI and a GitHub Actions runner that runs deploys as user "deploy".
-# The server needs no open ports besides SSH: the Cloudflare tunnel connects outward.
+# It opens only SSH, HTTP and HTTPS in the firewall. Caddy gets the HTTPS certificates itself.
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then echo "run with sudo" >&2; exit 1; fi
@@ -15,7 +16,7 @@ REPO_URL="${REPO_URL:-https://github.com/asmitsharp/buildcost-intelligence}"
 
 echo "==> Packages and Docker"
 apt-get update
-apt-get install -y ca-certificates curl gnupg jq unattended-upgrades
+apt-get install -y ca-certificates curl gnupg jq unattended-upgrades ufw
 install -m 0755 -d /etc/apt/keyrings
 . /etc/os-release
 curl -fsSL "https://download.docker.com/linux/ubuntu/gpg" -o /etc/apt/keyrings/docker.asc
@@ -31,6 +32,22 @@ cat > /etc/docker/daemon.json <<'JSON'
 JSON
 systemctl restart docker
 
+echo "==> Firewall: SSH, HTTP and HTTPS only"
+ufw allow OpenSSH
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow 443/udp
+ufw --force enable
+
+echo "==> Swap (helps the PDF worker on a 4 GB server)"
+if ! swapon --show | grep -q .; then
+  fallocate -l 4G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "==> Infisical CLI"
 curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash
 apt-get update && apt-get install -y infisical
@@ -43,6 +60,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/buildcost.conf
 
 echo "==> Infisical machine identity (input is hidden)"
 install -d -m 0750 -o root -g deploy /etc/buildcost
+install -d -m 0755 -o deploy -g deploy /etc/buildcost/sites
 if [[ ! -s /etc/buildcost/infisical.env ]]; then
   read -rp  "Infisical project id: " project_id
   read -rsp "Machine identity client id: " client_id; echo

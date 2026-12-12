@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/buildcost/api/internal/config"
 	"io"
 	"log/slog"
 	"net/http"
@@ -52,9 +53,12 @@ func New(repo store.Repository, blobs storage.BlobStore, logger *slog.Logger) *S
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if origin := corsOrigin(r); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Add("Vary", "Origin")
+	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Idempotency-Key, X-Admin-Key, X-Razorpay-Signature")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Idempotency-Key, X-Admin-Key, X-Razorpay-Signature, X-Worker-Key")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -84,41 +88,41 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/admin/jobs", s.requireAdmin(s.handleListJobs))
 	s.mux.HandleFunc("POST /api/v1/admin/jobs/{id}/retry", s.requireAdmin(s.handleRetryJob))
 
-	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
-	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/quote", s.handleQuoteProject)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/checkout", s.handleDevCheckout)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/orders/razorpay", s.handleCreateRazorpayOrder)
+	s.mux.HandleFunc("POST /api/v1/projects", s.requireSignInInProduction(s.handleCreateProject))
+	s.mux.HandleFunc("GET /api/v1/projects", s.requireSignInInProduction(s.handleListProjects))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}", s.withProjectAccess(s.handleGetProject))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/quote", s.withProjectAccess(s.handleQuoteProject))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/checkout", s.withProjectAccess(s.handleDevCheckout))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/orders/razorpay", s.withProjectAccess(s.handleCreateRazorpayOrder))
 	s.mux.HandleFunc("POST /api/v1/webhooks/razorpay", s.handleRazorpayWebhook)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/invoice/download", s.handleDownloadInvoice)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/free-rerun", s.handleFreeRerun)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/tickets", s.handleCreateTicket)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/tickets", s.handleListTickets)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/invoice/download", s.withProjectAccess(s.handleDownloadInvoice))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/free-rerun", s.withProjectAccess(s.handleFreeRerun))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/tickets", s.withProjectAccess(s.handleCreateTicket))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/tickets", s.withProjectAccess(s.handleListTickets))
 
 	// Document Presign, Upload/Download, Commit, Precheck & Extraction
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/presign", s.handlePresignDocumentUpload)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/presign", s.withProjectAccess(s.handlePresignDocumentUpload))
 	s.mux.HandleFunc("PUT /api/v1/storage/upload/{token}", s.handleStorageUpload)
 	s.mux.HandleFunc("GET /api/v1/storage/download/{token}", s.handleStorageDownload)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/commit", s.handleCommitDocument)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/documents", s.handleListDocuments)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/precheck", s.handleRunPrecheck)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/extract", s.handleTriggerExtraction)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/documents/commit", s.withProjectAccess(s.handleCommitDocument))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/documents", s.withProjectAccess(s.handleListDocuments))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/precheck", s.withProjectAccess(s.handleRunPrecheck))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/extract", s.withProjectAccess(s.handleTriggerExtraction))
 
 	// Python Worker Queue Bridge
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/claim", s.handleWorkerClaimJob)
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/complete", s.handleWorkerCompleteJob)
-	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/fail", s.handleWorkerFailJob)
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/claim", s.requireWorker(s.handleWorkerClaimJob))
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/complete", s.requireWorker(s.handleWorkerCompleteJob))
+	s.mux.HandleFunc("POST /api/v1/internal/worker/jobs/{id}/fail", s.requireWorker(s.handleWorkerFailJob))
 
 	// Customer Guided Confirmation & Scale Calibration
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/confirmation-tasks", s.handleGetConfirmationTasks)
-	s.mux.HandleFunc("PATCH /api/v1/revisions/{id}/calibrate", s.handleCalibrateRevision)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/confirm", s.handleConfirmProject)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/confirmation-tasks", s.withProjectAccess(s.handleGetConfirmationTasks))
+	s.mux.HandleFunc("PATCH /api/v1/revisions/{id}/calibrate", s.withRevisionAccess(s.handleCalibrateRevision))
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/confirm", s.withProjectAccess(s.handleConfirmProject))
 
 	// Deliverable Report Generation & Signed Downloads (M3)
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/reports/generate", s.handleGenerateReports)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports", s.handleListReports)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports/{rid}/download", s.handleDownloadReport)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/reports/generate", s.withProjectAccess(s.handleGenerateReports))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports", s.withProjectAccess(s.handleListReports))
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/reports/{rid}/download", s.withProjectAccess(s.handleDownloadReport))
 
 	s.mux.HandleFunc("POST /api/v1/calc/evaluate", s.handleCalcEvaluate)
 }
@@ -315,6 +319,12 @@ func (s *Server) handleQuoteProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDevCheckout(w http.ResponseWriter, r *http.Request) {
+	// Decision: the free "mark as paid" shortcut only exists outside production.
+	// Reason: it moved any project to PAID with no payment, so a customer could skip Razorpay.
+	if !config.DevShortcutsAllowed("ALLOW_DEV_CHECKOUT") {
+		writeProblem(w, http.StatusForbidden, "Dev Checkout Disabled", "pay through Razorpay checkout")
+		return
+	}
 	id := r.PathValue("id")
 	rec, err := s.repo.GetProject(r.Context(), id)
 	if err != nil {

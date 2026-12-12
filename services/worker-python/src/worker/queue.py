@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.request
 from typing import Any
 
@@ -33,12 +34,20 @@ class HTTPWorkerBridge:
     def __init__(self, api_base_url: str, worker_id: str = "worker-python-311") -> None:
         self.api_base_url = api_base_url.rstrip("/")
         self.worker_id = worker_id
+        # Shared key checked by the API's worker routes (X-Worker-Key); required in production.
+        self.worker_key = os.environ.get("WORKER_API_KEY", "")
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.worker_key:
+            headers["X-Worker-Key"] = self.worker_key
+        return headers
 
     def claim_job(self) -> dict[str, Any] | None:
         req = urllib.request.Request(
             f"{self.api_base_url}/api/v1/internal/worker/jobs/claim",
             data=json.dumps({"worker_id": self.worker_id, "lease_seconds": 300}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -50,7 +59,7 @@ class HTTPWorkerBridge:
         req = urllib.request.Request(
             f"{self.api_base_url}/api/v1/internal/worker/jobs/{job_id}/complete",
             data=json.dumps({"records": staging_dicts}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -60,7 +69,7 @@ class HTTPWorkerBridge:
         req = urllib.request.Request(
             f"{self.api_base_url}/api/v1/internal/worker/jobs/{job_id}/fail",
             data=json.dumps({"error_message": error_message}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=15) as resp:

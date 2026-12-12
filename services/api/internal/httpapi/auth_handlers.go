@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"github.com/buildcost/api/internal/config"
 	"net/http"
 	"os"
 	"strings"
@@ -35,7 +36,7 @@ func (s *Server) SetGoogleVerifier(v auth.TokenVerifier) {
 
 func (s *Server) handleAuthConfig(w http.ResponseWriter, _ *http.Request) {
 	cid := googleClientID()
-	devEnabled := cid == "" && os.Getenv("ALLOW_DEV_AUTH") != "false"
+	devEnabled := cid == "" && config.DevShortcutsAllowed("ALLOW_DEV_AUTH")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider":          "GOOGLE",
 		"google_client_id":  cid,
@@ -72,7 +73,7 @@ type devGoogleLoginRequest struct {
 
 // handleDevGoogleLogin allows local development sign-in ONLY when GOOGLE_CLIENT_ID is unset.
 func (s *Server) handleDevGoogleLogin(w http.ResponseWriter, r *http.Request) {
-	if googleClientID() != "" || os.Getenv("ALLOW_DEV_AUTH") == "false" {
+	if googleClientID() != "" || !config.DevShortcutsAllowed("ALLOW_DEV_AUTH") {
 		writeProblem(w, http.StatusForbidden, "Dev Sign-In Disabled", "use Google Sign-In with a verified Google ID token")
 		return
 	}

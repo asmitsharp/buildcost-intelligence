@@ -1,6 +1,6 @@
 # Production image for the Next.js site. Build with the repository root as the context:
 #   docker build -f infra/docker/web.prod.Dockerfile .
-# NEXT_PUBLIC_* values are baked in at build time, so staging and production build separately.
+# NEXT_PUBLIC_* values are baked in at build time, so the server builds this image itself.
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY apps/web/package.json apps/web/package-lock.json ./

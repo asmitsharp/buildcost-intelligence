@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-time setup for the BuildCost server (Ubuntu 22.04 or 24.04, x86 or Arm).
-# On AWS the CloudFormation stack in infra/aws installs this script as /usr/local/sbin/buildcost-setup
-# and runs the non-interactive part at first boot. Open a shell with Session Manager and run:
+# On AWS Lightsail the CloudFormation stack in infra/aws installs this script as
+# /usr/local/sbin/buildcost-setup and runs the non-interactive part at first boot. Open the
+# instance's browser terminal (Lightsail console > buildcost-server > Connect using SSH) and run:
 #   sudo buildcost-setup
 # On any other Ubuntu server, copy this file over and run: sudo bash setup-server.sh
 # It asks for three things, typed into the terminal and never echoed:
@@ -9,7 +10,7 @@
 #   - a GitHub runner registration token (repo Settings > Actions > Runners > New self-hosted runner)
 # It installs Docker, the Infisical CLI and a GitHub Actions runner that runs deploys as user "deploy".
 # It opens only SSH, HTTP and HTTPS in the firewall. Caddy gets the HTTPS certificates itself.
-# PREPARE_ONLY=1 stops before the questions (used at first boot on AWS).
+# PREPARE_ONLY=1 stops before the questions (used at first boot on Lightsail).
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then echo "run with sudo" >&2; exit 1; fi

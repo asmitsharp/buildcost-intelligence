@@ -1,7 +1,7 @@
-# The server's front door, shared by staging and production.
+# The server's front door for production.
 # Caddy listens on ports 80 and 443, gets free Let's Encrypt certificates for each site,
-# and forwards to the stacks over the buildcost-edge network. deploy.sh starts it and writes
-# one site file per environment into /etc/buildcost/sites.
+# and forwards to the stack over the buildcost-edge network. deploy.sh starts it and writes
+# the site file into /etc/buildcost/sites.
 name: buildcost-edge
 
 services:

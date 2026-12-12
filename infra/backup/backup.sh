@@ -2,7 +2,8 @@
 # Nightly backup of one environment: a Postgres dump plus the uploaded files.
 # Dumps are kept on the server in /backups for BACKUP_KEEP_DAYS days. When BACKUP_S3_BUCKET
 # is set, the dump and the files are also copied off the server to that bucket under
-# backups/<env>/ and files/<env>/.
+# backups/<env>/ and files/<env>/. On AWS the server's own role grants access to the bucket,
+# so no keys are needed; for another S3-compatible store set the endpoint and keys.
 #   backup.sh loop   run forever, one backup a day after 02:30 (container default)
 #   backup.sh now    take one backup immediately
 # Restore: see infra/deploy/README.md.
@@ -12,7 +13,7 @@ set -eu
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
 LOCAL_DIR="/backups"
 OFFSITE=""
-if [ -n "${BACKUP_S3_BUCKET:-}" ] && [ -n "${BACKUP_S3_ENDPOINT:-}" ]; then
+if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
   OFFSITE="offsite:${BACKUP_S3_BUCKET}"
 fi
 

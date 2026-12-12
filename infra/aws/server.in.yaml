@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# Source for buildcost-server.yaml. Edit this file, then run infra/aws/render.py, which copies
+# infra/deploy/setup-server.sh into the server's start-up script. CI fails if the two drift apart.
+Description: >-
+  BuildCost server: one small Graviton (Arm) machine running the Docker stack behind Caddy,
+  a fixed public IP, a private S3 bucket for off-site backups, shell access through
+  Session Manager (no SSH port) and two monthly budget emails.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Address that gets the budget emails.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: must be an email address
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.small, t4g.medium, t4g.large]
+    Description: >-
+      t4g.small (2 vCPU, 2 GB) is the largest Arm size the free plan allows and is enough for
+      testing. To grow later, change the type in the EC2 console (stop, change type, start);
+      updating this stack can replace the server.
+  DiskSizeGiB:
+    Type: Number
+    Default: 30
+    MinValue: 20
+    MaxValue: 200
+    Description: Server disk (gp3). Holds Docker images, both databases and uploaded files.
+  MonthlyUsageBudgetUSD:
+    Type: Number
+    Default: 16
+    Description: >-
+      Expected monthly usage before credits (about 15 USD for t4g.small). You get an email at 80%
+      of it and when the month is forecast to go over.
+  UbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+    Description: Latest Ubuntu 24.04 for Arm, published by Canonical. Leave as is.
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: buildcost }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: buildcost }]
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: buildcost-public }]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: buildcost }]
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref RouteTable
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: BuildCost web traffic only (HTTP, HTTPS, HTTP/3). No SSH; use Session Manager.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP (certificates and redirect) }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+        - { IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTP/3 }
+      Tags: [{ Key: Name, Value: buildcost-web }]
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-database-dumps
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 30
+          - Id: clean-up-failed-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 3 }
+      Tags: [{ Key: Name, Value: buildcost-backups }]
+
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets the BuildCost server use Session Manager and its own backup bucket, nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: backup-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !GetAtt BackupBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub ${BackupBucket.Arn}/*
+  ServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ServerRole]
+
+  Server:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref UbuntuAmi
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref ServerInstanceProfile
+      # "standard" never bills for extra CPU; the server slows down instead of costing more.
+      CreditSpecification: { CPUCredits: standard }
+      MetadataOptions:
+        HttpTokens: required
+        # 2 lets the backup container reach the server's role through Docker's network.
+        HttpPutResponseHopLimit: 2
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PublicSubnet
+          GroupSet: [!Ref WebSecurityGroup]
+          AssociatePublicIpAddress: false
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref DiskSizeGiB
+            Encrypted: true
+            DeleteOnTermination: false
+      Tags: [{ Key: Name, Value: buildcost-server }]
+      UserData:
+        Fn::Base64:
+          Fn::Join:
+            - ""
+            - - !Sub |
+                #!/bin/bash
+                # First boot: record the backup bucket, install the setup script and run its
+                # non-interactive part (packages, Docker, swap, firewall, deploy user).
+                set -euo pipefail
+                install -d -m 0755 /etc/buildcost
+                cat > /etc/buildcost/aws.env <<ENVFILE
+                BACKUP_S3_BUCKET=${BackupBucket}
+                BACKUP_S3_REGION=${AWS::Region}
+                BACKUP_S3_PROVIDER=AWS
+                ENVFILE
+                chmod 0640 /etc/buildcost/aws.env
+                cat > /usr/local/sbin/buildcost-setup <<'BUILDCOST_SETUP_EOF'
+              - "@@SETUP_SERVER_SH@@"
+              - |
+                BUILDCOST_SETUP_EOF
+                chmod 0755 /usr/local/sbin/buildcost-setup
+                # The fixed public IP is attached just after the server starts; wait for the internet.
+                for _ in $(seq 1 60); do curl -fsS -o /dev/null https://download.docker.com && break; sleep 10; done
+                PREPARE_ONLY=1 /usr/local/sbin/buildcost-setup > /var/log/buildcost-prepare.log 2>&1 \
+                  || echo "first-boot preparation failed; see /var/log/buildcost-prepare.log" >&2
+
+  PublicIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+      Tags: [{ Key: Name, Value: buildcost }]
+
+  # Gross usage, before credits: tells you how fast the credits are going.
+  UsageBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${AWS::StackName}-usage-before-credits
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyUsageBudgetUSD, Unit: USD }
+        CostTypes: { IncludeCredit: false, IncludeRefund: false }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+  # Money actually charged after credits: the first email means the credits are used up.
+  RealChargesBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${AWS::StackName}-real-charges
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: 1, Unit: USD }
+        CostTypes: { IncludeCredit: true, IncludeRefund: true }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
+Outputs:
+  ServerIp:
+    Description: Point the domain's A records (staging and @) here.
+    Value: !Ref PublicIp
+  ShellLink:
+    Description: Opens a browser shell on the server (Session Manager). Then run sudo buildcost-setup.
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Server}?region=${AWS::Region}
+  BackupBucket:
+    Description: Private bucket that receives the nightly database dumps and uploaded files.
+    Value: !Ref BackupBucket

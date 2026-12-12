@@ -68,8 +68,14 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
 
   images:
-    name: Docker images build
-    runs-on: ubuntu-latest
+    name: Docker images build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The AWS server is Arm (Graviton), so the images are also built on an Arm runner.
+        # GitHub's Arm runners are free only for public repositories, so a private repo checks x86 only.
+        runner: ${{ fromJSON(github.event.repository.private && '["ubuntu-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f infra/docker/backend.Dockerfile -t buildcost-backend:ci .
@@ -87,12 +93,27 @@ jobs:
           docker run --rm -v "$PWD/infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro" -v /tmp/sites:/etc/caddy/sites:ro \
             caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
+  aws:
+    name: AWS template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Template matches setup-server.sh
+        run: python3 infra/aws/render.py --check
+      - name: Lint the CloudFormation template
+        run: |
+          pip install --quiet cfn-lint
+          cfn-lint --regions ap-south-1 -- infra/aws/buildcost-server.yaml
+
   # Deploys run on the server's own runner (label "buildcost") and only after every check passes.
   # They stay off until the repository variable DEPLOY_ENABLED is set to true.
   deploy-staging:
     name: Deploy staging
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
-    needs: [api, worker, web, images]
+    needs: [api, worker, web, images, aws]
     runs-on: [self-hosted, buildcost]
     environment: staging
     concurrency: deploy-staging
@@ -103,7 +124,7 @@ jobs:
   deploy-production:
     name: Deploy production
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.DEPLOY_ENABLED == 'true'
-    needs: [api, worker, web, images]
+    needs: [api, worker, web, images, aws]
     runs-on: [self-hosted, buildcost]
     environment: production
     concurrency: deploy-production

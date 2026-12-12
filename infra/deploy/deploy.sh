@@ -26,6 +26,17 @@ umask 077
 infisical export --projectId="$INFISICAL_PROJECT_ID" --env="$INFISICAL_ENV" --format=dotenv --silent > "$ENV_FILE"
 unset INFISICAL_TOKEN INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET
 
+# On AWS the stack writes the backup bucket and region to /etc/buildcost/aws.env.
+# Any key that Infisical leaves unset or empty is taken from there.
+if [[ -r /etc/buildcost/aws.env ]]; then
+  while IFS='=' read -r key value; do
+    [[ "$key" =~ ^[A-Z0-9_]+$ ]] || continue
+    grep -Eq "^${key}=[\"']?[^\"'[:space:]]" "$ENV_FILE" && continue
+    sed -i "/^${key}=/d" "$ENV_FILE"
+    printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+  done < /etc/buildcost/aws.env
+fi
+
 # The domain Caddy serves for this environment comes from PUBLIC_SITE_URL.
 site_url=$(sed -n 's/^PUBLIC_SITE_URL=//p' "$ENV_FILE" | tail -n1 | tr -d "\"'")
 DOMAIN=${site_url#https://}; DOMAIN=${DOMAIN%%/*}

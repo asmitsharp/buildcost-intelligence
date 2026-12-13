@@ -6,14 +6,9 @@ import { useCallback, useEffect, useState } from "react";
 import { HouseDetailsForm } from "@/components/HouseDetailsForm";
 import { ScaleCalibrator } from "@/components/ScaleCalibrator";
 import { StagingConfirmationGrid } from "@/components/StagingConfirmationGrid";
-import {
-  confirmProject,
-  fetchConfirmationTasks,
-  fetchProjectReports,
-  generateReports,
-  getReportDownloadUrl,
-} from "@/lib/api";
-import { formatINR } from "@/lib/format";
+import { confirmProject, fetchConfirmationTasks, fetchProjectReports, generateReports } from "@/lib/api";
+import { useLang } from "@/lib/i18n";
+import { coverageLevelLabel, coverageSentence, findingLabel, floorsLabel, hasReport, rupees, statusLabel, statusTone } from "@/lib/plain";
 import type {
   AuditFinding,
   ConfirmationDecision,
@@ -26,9 +21,12 @@ import type {
   StagingRecord,
 } from "@/lib/types";
 
+const STILL_READING = ["PAID", "EXTRACTING"];
+
 export default function ProjectConfirmPage() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id || "";
+  const { t } = useLang();
 
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [revisions, setRevisions] = useState<DocumentRevisionRecord[]>([]);
@@ -60,11 +58,16 @@ export default function ProjectConfirmPage() {
         setReports(repList);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load confirmation tasks");
+      setError(
+        t("We couldn't load this check. Please refresh the page.", "यह जाँच लोड नहीं हो पाई। कृपया पेज रीफ़्रेश करें।") +
+          (err instanceof Error ? ` (${err.message})` : ""),
+      );
     } finally {
       setLoading(false);
     }
-  }, [projectId]);
+    // The words of the error follow the language at the time it happens; reloading on a language
+    // switch would throw away what the customer typed.
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     loadTasks();
@@ -84,8 +87,12 @@ export default function ProjectConfirmPage() {
       setGateResult(res.gate_result);
       setFindings(res.findings || []);
       await loadTasks();
+      window.setTimeout(() => document.getElementById("result")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Confirmation & evaluation failed");
+      setError(
+        t("The check didn't finish. Please try again.", "जाँच पूरी नहीं हुई। कृपया फिर कोशिश करें।") +
+          (err instanceof Error ? ` (${err.message})` : ""),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -99,158 +106,186 @@ export default function ProjectConfirmPage() {
       setProject(res.project);
       setReports(res.reports || []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed generating deliverable bundle");
+      setError(
+        t("Your report couldn't be made just now. Please try again.", "अभी आपकी रिपोर्ट नहीं बन पाई। कृपया फिर कोशिश करें।") +
+          (err instanceof Error ? ` (${err.message})` : ""),
+      );
     } finally {
       setGenerating(false);
     }
   }
 
-  async function handleDownload(reportId: string) {
-    setError(null);
-    try {
-      const dl = await getReportDownloadUrl(projectId, reportId);
-      window.open(dl.url, "_blank", "noopener,noreferrer");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Download failed");
-    }
-  }
-
-  const drawingRevisions = revisions.filter(
-    (r) => r.category === "ARCH_DRAWING" || r.category === "STRUCT_DRAWING",
-  );
+  const drawingRevisions = revisions.filter((r) => r.category === "ARCH_DRAWING" || r.category === "STRUCT_DRAWING");
 
   if (loading && !project) {
-    return <div className="card">Loading confirmation tasks...</div>;
+    return <p className="muted">{t("Loading…", "लोड हो रहा है…")}</p>;
   }
+
+  if (!project) {
+    return (
+      <div className="narrow">
+        {error && (
+          <div className="notice notice-error" role="alert">
+            {error}
+          </div>
+        )}
+        <Link href="/dashboard" className="btn">
+          {t("Back to my checks", "मेरी जाँचों पर वापस")}
+        </Link>
+      </div>
+    );
+  }
+
+  const done = hasReport(project.status);
+  const stillReading = STILL_READING.includes(project.status) && stagingRecords.length === 0;
+  const problems = findings.filter((f) => f.severity !== "VERIFIED");
+  const moneyAtRisk = problems.reduce((sum, f) => sum + Math.max(0, Number(f.financial_impact_inr) || 0), 0);
+  const reportReady = project.status === "DELIVERED" || project.status === "CLOSED" || reports.length > 0;
 
   return (
     <div>
-      {project && (
-        <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-            <div>
-              <h1 style={{ margin: 0 }}>{project.title}</h1>
-              <p style={{ margin: "4px 0 0", color: "#4b5563" }}>
-                <span className="mono">{project.project_code}</span> · {project.city_name}, {project.state_name} ·{" "}
-                <span className="mono">{project.built_up_area_sqft} sq ft</span> · {project.assigned_tier}
-              </p>
-            </div>
-            <span className="badge badge-warn">{project.status}</span>
-          </div>
-        </div>
-      )}
-
-      {drawingRevisions.map((rev) => (
-        <ScaleCalibrator key={rev.id} revision={rev} onCalibrated={handleRevisionCalibrated} />
-      ))}
-
-      <HouseDetailsForm projectId={projectId} onChange={setGeometry} />
-
-      <StagingConfirmationGrid
-        records={stagingRecords}
-        submitting={submitting}
-        onSubmitConfirmations={handleConfirmSubmit}
-      />
-
-      {gateResult && (
-        <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-            <h3 style={{ margin: 0 }}>Automated QA Gate & 5-File Deliverable Bundle</h3>
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-              <span className={`badge ${gateResult.passed ? "badge-ok" : "badge-err"}`}>
-                {gateResult.passed ? "AUTOMATED_GATE PASSED" : "BLOCKED"}
-              </span>
-              {gateResult.passed && (
-                <>
-                  <button className="btn btn-primary" type="button" onClick={handleGenerateBundle} disabled={generating}>
-                    {generating ? "Generating PDFs & Excel..." : "Generate 5-File Assessment Bundle"}
-                  </button>
-                  <Link href={`/projects/${projectId}/report`} className="btn btn-navy">
-                    Open Step 5: Executive Report &amp; Downloads →
-                  </Link>
-                </>
-              )}
-            </div>
-          </div>
-          {coverage && (
-            <p style={{ margin: "10px 0" }}>
-              <span className={`badge ${coverage.level === "HIGH" ? "badge-ok" : coverage.level === "MEDIUM" ? "badge-warn" : "badge-err"}`}>
-                {coverage.level === "HIGH" ? "Well checked" : coverage.level === "MEDIUM" ? "Partly checked" : "Rates only"}
-              </span>{" "}
-              We measured the quantities for {coverage.measured_pct}% of the quote&apos;s value, compared{" "}
-              {coverage.range_checked_pct}% against typical ranges, and checked rates only for the remaining{" "}
-              {coverage.rate_only_pct}%.
-            </p>
-          )}
-          {gateResult.sha256_checksum && (
-            <p className="mono" style={{ fontSize: "0.82rem", color: "#065f46" }}>
-              Immutable Snapshot SHA-256: {gateResult.sha256_checksum}
-            </p>
-          )}
-
-          {reports.length > 0 && (
-            <table style={{ marginBottom: 18 }}>
-              <thead>
-                <tr>
-                  <th>Deliverable</th>
-                  <th>Filename</th>
-                  <th>Size</th>
-                  <th>SHA-256 Prefix</th>
-                  <th>Download</th>
-                </tr>
-              </thead>
-              <tbody>
-                {reports.map((rep) => (
-                  <tr key={rep.id}>
-                    <td className="mono">{rep.deliverable_type}</td>
-                    <td className="mono">{rep.filename}</td>
-                    <td className="mono">{(rep.size_bytes / 1024).toFixed(1)} KB</td>
-                    <td className="mono">{rep.sha256_checksum.slice(0, 12)}...</td>
-                    <td>
-                      <button className="btn btn-secondary" type="button" onClick={() => handleDownload(rep.id)}>
-                        Download (15m Signed URL)
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          {findings.length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th>Rule</th>
-                  <th>Code</th>
-                  <th>Severity</th>
-                  <th>Impact</th>
-                  <th>Explanation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {findings.map((f, idx) => (
-                  <tr key={idx}>
-                    <td className="mono">{f.rule_id}</td>
-                    <td className="mono">{f.finding_code}</td>
-                    <td>
-                      <span className={`badge ${f.severity === "CRITICAL" || f.severity === "HIGH" ? "badge-err" : "badge-warn"}`}>
-                        {f.severity}
-                      </span>
-                    </td>
-                    <td className="mono">{formatINR(f.financial_impact_inr)}</td>
-                    <td>{f.explanation}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+      <div className="flow-head">
+        <h1>{project.title}</h1>
+        <p className="row" style={{ gap: 10 }}>
+          <span className="status" data-tone={statusTone(project.status)}>
+            {statusLabel(project.status, t)}
+          </span>
+          <span className="small muted">
+            {project.city_name}, {floorsLabel(project.floors_label, t)}, {Number(project.built_up_area_sqft).toLocaleString("en-IN")} {t("sq ft", "वर्ग फ़ुट")}
+          </span>
+        </p>
+      </div>
 
       {error && (
-        <div className="card" style={{ borderColor: "#991b1b", background: "#fef2f2", color: "#991b1b" }}>
+        <div className="notice notice-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {stillReading && (
+        <div className="panel">
+          <h2>{t("We're reading your quote", "हम आपका कोटेशन पढ़ रहे हैं")}</h2>
+          <p className="panel-lead">
+            {t(
+              "This usually takes a minute or two. You can fill in your house measurements below while you wait.",
+              "आमतौर पर एक-दो मिनट लगते हैं। तब तक आप नीचे अपने घर की नाप भर सकते हैं।",
+            )}
+          </p>
+          <button type="button" className="btn" onClick={() => loadTasks()} disabled={loading}>
+            {loading ? t("Checking…", "देख रहे हैं…") : t("Check again", "फिर देखें")}
+          </button>
+        </div>
+      )}
+
+      {!done && (
+        <>
+          <HouseDetailsForm projectId={projectId} onChange={setGeometry} floorsLabel={project.floors_label} />
+
+          {drawingRevisions.length > 0 && (
+            <details className="fold panel">
+              <summary>{t("Drawing scale (only for photos or scanned plans)", "नक्शे का स्केल (सिर्फ़ फ़ोटो या स्कैन किए नक्शे के लिए)")}</summary>
+              <div className="fold-body">
+                <p className="small muted">
+                  {t(
+                    "If your plan is a photo or a scan, tell us how long one wall is so we can read the other sizes from it. Skip this if you typed your room sizes above.",
+                    "अगर आपका नक्शा फ़ोटो या स्कैन है, तो किसी एक दीवार की लंबाई बताएँ ताकि हम बाकी नाप पढ़ सकें। ऊपर कमरों के नाप भर दिए हैं तो इसे छोड़ दें।",
+                  )}
+                </p>
+                {drawingRevisions.map((rev) => (
+                  <ScaleCalibrator key={rev.id} revision={rev} onCalibrated={handleRevisionCalibrated} />
+                ))}
+              </div>
+            </details>
+          )}
+
+          {!stillReading && (
+            <>
+              {!geometry && (
+                <div className="notice notice-info">
+                  {t(
+                    "Tip: press \"Measure my house\" above first. Without your measurements we can only check rates, not whether the quote asks for too much material.",
+                    "सुझाव: पहले ऊपर \"मेरा घर नापें\" दबाएँ। आपकी नाप के बिना हम सिर्फ़ रेट जाँच सकते हैं, यह नहीं कि कोटेशन में ज़्यादा सामग्री तो नहीं माँगी गई।",
+                  )}
+                </div>
+              )}
+              <StagingConfirmationGrid records={stagingRecords} submitting={submitting} onSubmitConfirmations={handleConfirmSubmit} />
+            </>
+          )}
+        </>
+      )}
+
+      {gateResult && (
+        <section id="result" className="panel">
+          {gateResult.passed ? (
+            <>
+              <h2>{t("Your quote has been checked", "आपका कोटेशन जाँच लिया गया")}</h2>
+              {findings.length > 0 && (
+                <p className="panel-lead">
+                  {problems.length === 0
+                    ? t("We didn't find any problems.", "हमें कोई गड़बड़ी नहीं मिली।")
+                    : t(
+                        `We found ${problems.length} thing(s) to ask your contractor about${moneyAtRisk > 0 ? `, worth about ${rupees(moneyAtRisk)}` : ""}.`,
+                        `हमें ${problems.length} बात(ें) मिलीं जो ठेकेदार से पूछनी हैं${moneyAtRisk > 0 ? `, करीब ${rupees(moneyAtRisk)} की` : ""}।`,
+                      )}
+                </p>
+              )}
+              {problems.length > 0 && (
+                <ul className="summary-list" style={{ listStyle: "none", padding: 0 }}>
+                  {problems.slice(0, 6).map((f, idx) => (
+                    <li key={idx} className="row-between" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                      <span>{findingLabel(f.finding_code, t)}</span>
+                      {Number(f.financial_impact_inr) > 0 && <strong className="num">{rupees(f.financial_impact_inr)}</strong>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {coverage && (
+                <p className="coverage-line">
+                  <span className="badge badge-blue">{coverageLevelLabel(coverage.level, t)}</span> {coverageSentence(coverage, t)}
+                </p>
+              )}
+              <div className="action-bar">
+                {reportReady ? (
+                  <Link href={`/projects/${projectId}/report`} className="btn btn-primary">
+                    {t("Open my report", "मेरी रिपोर्ट खोलें")}
+                  </Link>
+                ) : (
+                  <button className="btn btn-primary" type="button" onClick={handleGenerateBundle} disabled={generating}>
+                    {generating ? t("Making your report…", "आपकी रिपोर्ट बन रही है…") : t("Make my report", "मेरी रिपोर्ट बनाएँ")}
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <h2>{t("We need a little more before we can finish", "पूरा करने से पहले थोड़ा और चाहिए")}</h2>
+              <p className="panel-lead">
+                {t(
+                  "Something in the check didn't add up, so we haven't made a report. Look over the lines above, fix anything that looks wrong and press \"Check my quote\" again. If it still stops here, write to us from your report page and we'll sort it out free.",
+                  "जाँच में कुछ मेल नहीं खाया, इसलिए रिपोर्ट नहीं बनी। ऊपर की लाइनें देखें, जो गलत लगे उसे ठीक करें और फिर \"मेरा कोटेशन जाँचें\" दबाएँ। फिर भी यहीं रुके तो रिपोर्ट पेज से हमें लिखें, हम मुफ़्त में ठीक करेंगे।",
+                )}
+              </p>
+              {gateResult.blockers && gateResult.blockers.length > 0 && (
+                <details className="fold">
+                  <summary>{t("Details for our team", "हमारी टीम के लिए जानकारी")}</summary>
+                  <ul className="fold-body small">
+                    {gateResult.blockers.map((b) => (
+                      <li key={b}>{b}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {done && !gateResult && (
+        <div className="panel">
+          <h2>{t("Your check is done", "आपकी जाँच पूरी हो गई")}</h2>
+          <Link href={`/projects/${projectId}/report`} className="btn btn-primary">
+            {t("Open my report", "मेरी रिपोर्ट खोलें")}
+          </Link>
         </div>
       )}
     </div>

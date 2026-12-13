@@ -215,6 +215,15 @@ func TestHTTPAPIEndToEndM1M2M3Workflow(t *testing.T) {
 	if !confResp.GateResult.Passed || confResp.Project.Status != project.StatusSnapshotFrozen || len(confResp.Findings) == 0 {
 		t.Fatalf("expected SNAPSHOT_FROZEN with audit findings, got status=%s gate=%+v findings=%d", confResp.Project.Status, confResp.GateResult, len(confResp.Findings))
 	}
+	// The frozen snapshot carries the coverage so the report page can show it.
+	var snapCoverage struct {
+		QuantityCoverage struct {
+			Level string `json:"level"`
+		} `json:"quantity_coverage"`
+	}
+	if err := json.Unmarshal(confResp.GateResult.SnapshotPayload, &snapCoverage); err != nil || snapCoverage.QuantityCoverage.Level != confResp.Coverage.Level {
+		t.Fatalf("expected quantity_coverage level %q in the frozen snapshot, got %q (err %v)", confResp.Coverage.Level, snapCoverage.QuantityCoverage.Level, err)
+	}
 
 	// 8. M3: Generate 5-file deliverable bundle -> DELIVERED -> Signed download + magic byte & SHA-256 verification
 	rec = httptest.NewRecorder()

@@ -13,22 +13,42 @@ import {
   getReportDownloadUrl,
   triggerFreeRerun,
 } from "@/lib/api";
-import { formatINR } from "@/lib/format";
+import { useLang } from "@/lib/i18n";
+import {
+  coverageLevelLabel,
+  coverageSentence,
+  deliverableLabel,
+  findingLabel,
+  floorsLabel,
+  rupees,
+  severityLabel,
+  statusLabel,
+  statusTone,
+} from "@/lib/plain";
 import type { AuditFinding, ProjectRecord, ReportRecord, SupportTicket } from "@/lib/types";
 
+// What the frozen snapshot (services/api/internal/qa) holds that this page reads.
 interface SnapshotShape {
-  summary?: {
-    contractor_total_inr?: string;
-    assessed_total_inr?: string;
-    variance_inr?: string;
-    cost_per_sqft_inr?: string;
-  };
+  contractor_total_excl_gst_inr?: string;
+  assessed_total_excl_gst_inr?: string;
+  variance_inr?: string;
   findings?: AuditFinding[];
+  quantity_coverage?: {
+    level: string;
+    measured_pct: string;
+    range_checked_pct: string;
+    rate_only_pct: string;
+  };
 }
+
+const SEVERITY_ORDER: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, VERIFIED: 4 };
+
+const DELIVERABLE_ORDER = ["FINAL_ASSESSMENT_PDF", "DETAILED_BOQ_XLSX", "MEASUREMENT_SHEET_XLSX", "RATE_ANALYSIS_XLSX", "ASSUMPTIONS_PDF"];
 
 export default function ProjectReportPage() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id || "";
+  const { t } = useLang();
 
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
@@ -43,6 +63,10 @@ export default function ProjectReportPage() {
   const [ticketSubject, setTicketSubject] = useState("");
   const [ticketMessage, setTicketMessage] = useState("");
 
+  function failed(en: string, hi: string, err: unknown) {
+    setError(t(en, hi) + (err instanceof Error ? ` (${err.message})` : ""));
+  }
+
   async function loadAll() {
     if (!projectId) return;
     try {
@@ -55,7 +79,7 @@ export default function ProjectReportPage() {
       setReports(reps);
       setTickets(tix);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load report workspace");
+      failed("We couldn't load your report. Please refresh the page.", "आपकी रिपोर्ट लोड नहीं हो पाई। कृपया पेज रीफ़्रेश करें।", err);
     } finally {
       setLoading(false);
     }
@@ -73,29 +97,31 @@ export default function ProjectReportPage() {
       const res = await generateReports(projectId);
       setProject(res.project);
       setReports(res.reports);
-      setNotice("5-file deliverable bundle generated and SHA-256 sealed.");
+      setNotice(t("Your report is ready to download.", "आपकी रिपोर्ट डाउनलोड के लिए तैयार है।"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Bundle generation failed");
+      failed("Your report couldn't be made just now. Please try again.", "अभी आपकी रिपोर्ट नहीं बन पाई। कृपया फिर कोशिश करें।", err);
     } finally {
       setBusy(false);
     }
   }
 
   async function handleDownloadReport(reportId: string) {
+    setError(null);
     try {
       const dl = await getReportDownloadUrl(projectId, reportId);
       window.open(dl.url, "_blank", "noopener,noreferrer");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Download failed");
+      failed("The download didn't start. Please try again.", "डाउनलोड शुरू नहीं हुआ। कृपया फिर कोशिश करें।", err);
     }
   }
 
   async function handleDownloadInvoice() {
+    setError(null);
     try {
       const res = await getInvoiceDownloadUrl(projectId);
       window.open(res.download.url, "_blank", "noopener,noreferrer");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No payment receipt available yet");
+      failed("Your receipt isn't available yet.", "आपकी रसीद अभी उपलब्ध नहीं है।", err);
     }
   }
 
@@ -105,9 +131,14 @@ export default function ProjectReportPage() {
     try {
       const res = await triggerFreeRerun(projectId);
       setProject(res.project);
-      setNotice(res.message);
+      setNotice(
+        t(
+          "Your free re-check is on. Open the re-check to change your answers and check again.",
+          "आपकी मुफ़्त दोबारा जाँच चालू है। दोबारा जाँच खोलें, अपने जवाब बदलें और फिर जाँचें।",
+        ),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Free re-run request failed");
+      failed("The free re-check couldn't be started.", "मुफ़्त दोबारा जाँच शुरू नहीं हो पाई।", err);
     } finally {
       setBusy(false);
     }
@@ -126,235 +157,277 @@ export default function ProjectReportPage() {
       setTickets((prev) => [created, ...prev]);
       setTicketSubject("");
       setTicketMessage("");
-      setNotice("Support ticket submitted. Our team will respond with reference to your frozen snapshot.");
+      setNotice(t("Message sent. We'll reply by email.", "संदेश भेज दिया। हम ईमेल से जवाब देंगे।"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not submit ticket");
+      failed("Your message wasn't sent. Please try again.", "आपका संदेश नहीं गया। कृपया फिर कोशिश करें।", err);
     } finally {
       setBusy(false);
     }
   }
 
+  function copyQuestion(text: string, idx: number) {
+    void navigator.clipboard?.writeText(text);
+    setCopiedIdx(idx);
+    window.setTimeout(() => setCopiedIdx(null), 2000);
+  }
+
   if (loading) {
-    return <div className="card">Loading assessment report...</div>;
+    return <p className="muted">{t("Loading your report…", "आपकी रिपोर्ट लोड हो रही है…")}</p>;
   }
   if (!project) {
-    return <div className="alert alert-error">{error || "Project not found."}</div>;
+    return (
+      <div className="narrow">
+        <div className="notice notice-error" role="alert">
+          {error || t("We couldn't find this check.", "यह जाँच नहीं मिली।")}
+        </div>
+        <Link href="/dashboard" className="btn">
+          {t("Back to my checks", "मेरी जाँचों पर वापस")}
+        </Link>
+      </div>
+    );
   }
 
   const snap = (project.latest_gate?.snapshot_payload || {}) as SnapshotShape;
-  const findings = snap.findings || [];
+  const findings = [...(snap.findings || [])]
+    .filter((f) => f.severity !== "VERIFIED")
+    .sort(
+      (a, b) =>
+        (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9) ||
+        Number(b.financial_impact_inr || 0) - Number(a.financial_impact_inr || 0),
+    );
+  const hasTotals = snap.contractor_total_excl_gst_inr !== undefined && snap.assessed_total_excl_gst_inr !== undefined;
+  const variance = Number(snap.variance_inr || 0);
+  const quoteIsHigher = variance > 0;
+  const rank = (type: string) => {
+    const i = DELIVERABLE_ORDER.indexOf(type);
+    return i === -1 ? DELIVERABLE_ORDER.length : i;
+  };
+  const sortedReports = [...reports].sort((a, b) => rank(a.deliverable_type) - rank(b.deliverable_type));
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 14, marginBottom: 20 }}>
-        <div>
-          <span className="badge badge-green" style={{ marginBottom: 6 }}>
-            {project.project_code} · {project.status}
+      <div className="flow-head">
+        <h1>{project.title}</h1>
+        <p className="row" style={{ gap: 10 }}>
+          <span className="status" data-tone={statusTone(project.status)}>
+            {statusLabel(project.status, t)}
           </span>
-          <h1 style={{ margin: "0 0 4px", fontSize: 28 }}>{project.title}</h1>
-          <p className="muted" style={{ margin: 0 }}>
-            {project.city_name}, {project.state_name} · {project.built_up_area_sqft} sq ft · {project.assigned_tier}
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" className="btn" onClick={handleDownloadInvoice}>
-            Download Payment Receipt / Invoice PDF
-          </button>
-          <Link href="/dashboard" className="btn">
-            ← My Assessments
-          </Link>
-        </div>
+          <span className="small muted">
+            {project.city_name}, {floorsLabel(project.floors_label, t)}, {Number(project.built_up_area_sqft).toLocaleString("en-IN")} {t("sq ft", "वर्ग फ़ुट")}
+          </span>
+        </p>
       </div>
 
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
-
-      {/* Executive KPI Cards */}
-      <div className="grid-4" style={{ marginBottom: 22 }}>
-        <div className="card" style={{ marginBottom: 0 }}>
-          <div className="muted" style={{ fontSize: 12 }}>Contractor Quoted</div>
-          <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>
-            {snap.summary?.contractor_total_inr ? formatINR(snap.summary.contractor_total_inr) : "—"}
-          </div>
+      {error && (
+        <div className="notice notice-error" role="alert">
+          {error}
         </div>
-        <div className="card" style={{ marginBottom: 0 }}>
-          <div className="muted" style={{ fontSize: 12 }}>Assessed Fair Benchmark</div>
-          <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 4, color: "#059669" }}>
-            {snap.summary?.assessed_total_inr ? formatINR(snap.summary.assessed_total_inr) : "—"}
-          </div>
-        </div>
-        <div className="card" style={{ marginBottom: 0 }}>
-          <div className="muted" style={{ fontSize: 12 }}>Variance Identified</div>
-          <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 4, color: "#d97706" }}>
-            {snap.summary?.variance_inr ? formatINR(snap.summary.variance_inr) : "—"}
-          </div>
-        </div>
-        <div className="card" style={{ marginBottom: 0 }}>
-          <div className="muted" style={{ fontSize: 12 }}>Audit Findings</div>
-          <div className="mono" style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>
-            {findings.length}
-          </div>
-        </div>
-      </div>
-
-      {/* 5-File Deliverable Download Center */}
-      <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
-          <div>
-            <h2 style={{ margin: "0 0 4px", fontSize: 18 }}>5-File Deliverable Download Center</h2>
-            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              Every file is verified against its SHA-256 checksum before generating a 15-minute signed download URL.
-            </p>
-          </div>
-          {reports.length === 0 && (
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleGenerateBundle}>
-              {busy ? "Generating 5 Files..." : "Generate 5-File Deliverable Bundle"}
-            </button>
-          )}
-        </div>
-
-        {reports.length > 0 ? (
-          <div className="grid-3">
-            {reports.map((rep) => (
-              <div
-                key={rep.id}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                  padding: 14,
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <div>
-                  <span className={`badge ${rep.deliverable_type.endsWith("PDF") ? "badge-red" : "badge-green"}`}>
-                    {rep.deliverable_type.endsWith("PDF") ? "PDF Report" : "Live-Formula XLSX"}
-                  </span>
-                  <div style={{ fontWeight: 700, fontSize: 14, marginTop: 8, wordBreak: "break-word" }}>
-                    {rep.filename}
-                  </div>
-                  <div className="muted mono" style={{ fontSize: 11, marginTop: 4 }}>
-                    {(rep.size_bytes / 1024).toFixed(1)} KB · R{rep.revision_no}
-                  </div>
-                </div>
-                <button type="button" className="btn btn-navy" onClick={() => handleDownloadReport(rep.id)}>
-                  Download File ↓
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="muted" style={{ fontSize: 14 }}>
-            Click &ldquo;Generate 5-File Deliverable Bundle&rdquo; once your confirmation gate is frozen.
-          </div>
-        )}
-      </div>
-
-      {/* Copyable Contractor Clarification Questions */}
-      {findings.length > 0 && (
-        <div className="card">
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>Contractor Clarification Questions (Ready to Copy)</h2>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {findings.map((f, idx) => (
-              <div
-                key={`${f.rule_id}-${idx}`}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                  padding: 14,
-                  background: "var(--surface-subtle)",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 6 }}>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                    <span className={`badge ${f.severity === "CRITICAL" || f.severity === "HIGH" ? "badge-red" : "badge-amber"}`}>
-                      {f.severity}
-                    </span>
-                    <strong className="mono" style={{ fontSize: 13 }}>{f.finding_code}</strong>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ padding: "5px 10px", fontSize: 12 }}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(f.contractor_question);
-                      setCopiedIdx(idx);
-                      setTimeout(() => setCopiedIdx(null), 2000);
-                    }}
-                  >
-                    {copiedIdx === idx ? "Copied!" : "Copy Question"}
-                  </button>
-                </div>
-                <div style={{ fontSize: 14, marginBottom: 6 }}>{f.explanation}</div>
-                <div style={{ fontSize: 13, color: "#0f172a", fontWeight: 600 }}>
-                  Ask Contractor: &ldquo;{f.contractor_question}&rdquo;
-                </div>
-              </div>
-            ))}
-          </div>
+      )}
+      {notice && (
+        <div className="notice notice-ok" role="status">
+          {notice}
         </div>
       )}
 
-      {/* Complimentary 48h Re-Run & Support Ticket */}
-      <div className="grid-2">
-        <div className="card" style={{ marginBottom: 0 }}>
-          <h3 style={{ marginTop: 0 }}>Complimentary 48-Hour Re-Run (FR-037)</h3>
-          <p className="muted" style={{ fontSize: 14 }}>
-            Need to adjust a unit confirmation or re-verify after your contractor sends a revised quote? Every paid
-            project includes 1 free re-run within 48 hours of initial delivery.
+      {!project.latest_gate?.passed ? (
+        <div className="panel">
+          <h2>{t("Your report isn't ready yet", "आपकी रिपोर्ट अभी तैयार नहीं है")}</h2>
+          <p className="panel-lead">
+            {t("A few questions about your house are still open.", "आपके घर के बारे में कुछ सवाल अभी बाकी हैं।")}
+          </p>
+          <Link href={`/projects/${project.id}/confirm`} className="btn btn-primary">
+            {t("Answer the questions", "सवालों के जवाब दें")}
+          </Link>
+        </div>
+      ) : (
+        <>
+          {hasTotals && (
+            <div className={`money-head${quoteIsHigher ? "" : " is-fine"}`}>
+              <div className="big">{rupees(Math.abs(variance))}</div>
+              <p className="big-caption">
+                {quoteIsHigher
+                  ? t(
+                      "more in the quote than our check of the same work. Here is what to ask your contractor.",
+                      "उसी काम की हमारी जाँच से कोटेशन में इतना ज़्यादा है। ठेकेदार से ये पूछें।",
+                    )
+                  : t(
+                      "less in the quote than our check of the same work. The total looks fair, but read the points below before you sign.",
+                      "उसी काम की हमारी जाँच से कोटेशन में इतना कम है। कुल रकम ठीक लगती है, पर साइन करने से पहले नीचे की बातें पढ़ लें।",
+                    )}
+              </p>
+              <dl className="totals">
+                <div>
+                  <dt>{t("Contractor's quote", "ठेकेदार का कोटेशन")}</dt>
+                  <dd>{rupees(snap.contractor_total_excl_gst_inr)}</dd>
+                </div>
+                <div>
+                  <dt>{t("Our check", "हमारी जाँच")}</dt>
+                  <dd>{rupees(snap.assessed_total_excl_gst_inr)}</dd>
+                </div>
+              </dl>
+              <p className="small muted" style={{ margin: "10px 0 0" }}>
+                {t("Both totals are before GST.", "दोनों रकम GST से पहले की हैं।")}
+              </p>
+            </div>
+          )}
+
+          <section className="panel">
+            <h2>
+              {findings.length === 0
+                ? t("We didn't find anything to question", "पूछने लायक कुछ नहीं मिला")
+                : t(`${findings.length} thing(s) to ask your contractor`, `ठेकेदार से पूछने की ${findings.length} बात(ें)`)}
+            </h2>
+            {findings.map((f, idx) => {
+              const impact = Number(f.financial_impact_inr || 0);
+              const shareText = `${f.contractor_question}`;
+              return (
+                <div className="flag" key={`${f.rule_id}-${idx}`}>
+                  <div className="flag-top">
+                    <h3>{findingLabel(f.finding_code, t)}</h3>
+                    {impact > 0 && <span className="flag-amount">{rupees(impact)}</span>}
+                  </div>
+                  <p className="small muted" style={{ margin: "0 0 4px" }}>
+                    {severityLabel(f.severity, t)}
+                  </p>
+                  <p>{f.explanation}</p>
+                  {f.contractor_question && (
+                    <div className="ask">
+                      <div className="ask-label">{t("Ask your contractor", "ठेकेदार से पूछें")}</div>
+                      <p className="ask-text">{f.contractor_question}</p>
+                      <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                        <button type="button" className="btn btn-small" onClick={() => copyQuestion(f.contractor_question, idx)}>
+                          {copiedIdx === idx ? t("Copied", "कॉपी हो गया") : t("Copy question", "सवाल कॉपी करें")}
+                        </button>
+                        <a
+                          className="btn btn-small"
+                          href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {t("Send on WhatsApp", "WhatsApp पर भेजें")}
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {snap.quantity_coverage && (
+              <p className="coverage-line" style={{ marginTop: 16 }}>
+                <span className="badge badge-blue">{coverageLevelLabel(snap.quantity_coverage.level, t)}</span>{" "}
+                {coverageSentence(snap.quantity_coverage, t)}
+              </p>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2>{t("Your files", "आपकी फ़ाइलें")}</h2>
+            {sortedReports.length > 0 ? (
+              <>
+                <p className="panel-lead">
+                  {t(
+                    "The PDF is the report to read and share. The Excel sheets show every line, if you or your engineer want the detail.",
+                    "PDF पढ़ने और भेजने वाली रिपोर्ट है। Excel शीट में हर लाइन है, अगर आपको या आपके इंजीनियर को पूरा हिसाब देखना हो।",
+                  )}
+                </p>
+                {sortedReports.map((rep) => (
+                  <div className="download-row" key={rep.id}>
+                    <div>
+                      <strong>{deliverableLabel(rep.deliverable_type, t)}</strong>
+                      <span className="kind">
+                        {rep.deliverable_type.endsWith("PDF") ? "PDF" : "Excel"}, {Math.max(1, Math.round(rep.size_bytes / 1024))} KB
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={rep.deliverable_type === "FINAL_ASSESSMENT_PDF" ? "btn btn-primary btn-small" : "btn btn-small"}
+                      onClick={() => handleDownloadReport(rep.id)}
+                    >
+                      {t("Download", "डाउनलोड")}
+                    </button>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <>
+                <p className="panel-lead">{t("Your check is done. Make the report to download it.", "आपकी जाँच पूरी है। डाउनलोड के लिए रिपोर्ट बनाएँ।")}</p>
+                <button type="button" className="btn btn-primary" disabled={busy} onClick={handleGenerateBundle}>
+                  {busy ? t("Making your report…", "आपकी रिपोर्ट बन रही है…") : t("Make my report", "मेरी रिपोर्ट बनाएँ")}
+                </button>
+              </>
+            )}
+            <div className="download-row">
+              <div>
+                <strong>{t("Payment receipt", "भुगतान की रसीद")}</strong>
+                <span className="kind">PDF</span>
+              </div>
+              <button type="button" className="btn btn-small" onClick={handleDownloadInvoice}>
+                {t("Download", "डाउनलोड")}
+              </button>
+            </div>
+          </section>
+        </>
+      )}
+
+      <div className="two-col">
+        <section className="panel">
+          <h2 style={{ fontSize: 20 }}>{t("Contractor changed the quote?", "ठेकेदार ने कोटेशन बदला?")}</h2>
+          <p className="muted">
+            {t(
+              "You get one free re-check within 48 hours of your report.",
+              "रिपोर्ट मिलने के 48 घंटे के अंदर एक दोबारा जाँच मुफ़्त है।",
+            )}
           </p>
           {project.free_rerun_used ? (
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-              <span className="badge badge-amber">Free Re-Run Activated / Used</span>
-              <Link href={`/projects/${project.id}/confirm`} className="btn">
-                Open Confirmation Workbench →
-              </Link>
-            </div>
+            <Link href={`/projects/${project.id}/confirm`} className="btn">
+              {t("Open the re-check", "दोबारा जाँच खोलें")}
+            </Link>
           ) : (
             <button type="button" className="btn" disabled={busy || project.status !== "DELIVERED"} onClick={handleFreeRerun}>
-              Activate 1 Free 48-Hour Re-Run
+              {t("Start my free re-check", "मेरी मुफ़्त दोबारा जाँच शुरू करें")}
             </button>
           )}
-        </div>
+        </section>
 
-        <div className="card" style={{ marginBottom: 0 }}>
-          <h3 style={{ marginTop: 0 }}>Self-Serve Support Ticket</h3>
+        <section className="panel">
+          <h2 style={{ fontSize: 20 }}>{t("Need help?", "मदद चाहिए?")}</h2>
           <form onSubmit={handleTicketSubmit}>
             <div className="field">
-              <label htmlFor="t-cat">Category</label>
+              <label htmlFor="t-cat">{t("About", "किस बारे में")}</label>
               <select id="t-cat" value={ticketCategory} onChange={(e) => setTicketCategory(e.target.value)}>
-                <option value="REPORT_CLARIFICATION">Report / Finding Clarification</option>
-                <option value="BILLING_INVOICE">Billing / Receipt / GST Invoice</option>
-                <option value="DOCUMENT_REUPLOAD">Document Re-Upload Issue</option>
+                <option value="REPORT_CLARIFICATION">{t("Something in my report", "मेरी रिपोर्ट में कुछ")}</option>
+                <option value="BILLING_INVOICE">{t("Payment or receipt", "भुगतान या रसीद")}</option>
+                <option value="DOCUMENT_REUPLOAD">{t("Uploading my files", "फ़ाइलें अपलोड करना")}</option>
               </select>
             </div>
             <div className="field">
-              <label htmlFor="t-sub">Subject</label>
+              <label htmlFor="t-sub">{t("Subject", "विषय")}</label>
               <input id="t-sub" value={ticketSubject} onChange={(e) => setTicketSubject(e.target.value)} required />
             </div>
             <div className="field">
-              <label htmlFor="t-msg">Message</label>
+              <label htmlFor="t-msg">{t("Your message", "आपका संदेश")}</label>
               <textarea id="t-msg" rows={3} value={ticketMessage} onChange={(e) => setTicketMessage(e.target.value)} required />
             </div>
-            <button type="submit" className="btn btn-navy" disabled={busy}>
-              Submit Support Ticket
+            <button type="submit" className="btn btn-ink" disabled={busy}>
+              {t("Send message", "संदेश भेजें")}
             </button>
           </form>
           {tickets.length > 0 && (
-            <div style={{ marginTop: 14, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Recent Tickets ({tickets.length})</div>
-              {tickets.map((t) => (
-                <div key={t.id} style={{ fontSize: 13, marginBottom: 6 }}>
-                  <span className="badge badge-blue" style={{ marginRight: 6 }}>{t.status}</span>
-                  <strong>{t.subject}</strong>
-                </div>
+            <ul className="small" style={{ listStyle: "none", padding: 0, margin: "16px 0 0" }}>
+              {tickets.map((tk) => (
+                <li key={tk.id} className="row" style={{ gap: 8, padding: "6px 0", borderTop: "1px solid var(--border)" }}>
+                  <span className="badge badge-blue">{tk.status === "OPEN" ? t("Open", "खुला") : tk.status === "RESOLVED" || tk.status === "CLOSED" ? t("Answered", "जवाब दिया") : tk.status}</span>
+                  <span>{tk.subject}</span>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
-        </div>
+        </section>
       </div>
+
+      <p style={{ marginTop: 24 }}>
+        <Link href="/dashboard">{t("Back to my checks", "मेरी जाँचों पर वापस")}</Link>
+      </p>
     </div>
   );
 }

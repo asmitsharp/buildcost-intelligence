@@ -233,6 +233,11 @@ func EvaluateAutomatedGate(in GateInput) (GateResult, error) {
 		"verified_narratives":           resolvedNarratives,
 		"disclaimer_text":               in.DisclaimerText,
 	}
+	// The report page shows the customer how much of the quote's money had its quantity checked,
+	// so the coverage travels with the frozen snapshot.
+	if in.QuantityCoverage != nil {
+		payloadStruct["quantity_coverage"] = in.QuantityCoverage
+	}
 	rawJSON, err := json.Marshal(payloadStruct)
 	if err != nil {
 		return GateResult{}, err

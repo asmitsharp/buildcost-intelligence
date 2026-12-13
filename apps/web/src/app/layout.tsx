@@ -1,19 +1,36 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { Kalam, Mukta } from "next/font/google";
 import { PublicShell } from "@/components/PublicShell";
+import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://buildcost.in";
 
+// Mukta covers English and Hindi in one family; Kalam is the pen used for notes on the quote.
+const mukta = Mukta({
+  subsets: ["latin", "devanagari"],
+  weight: ["400", "600", "700", "800"],
+  display: "swap",
+  variable: "--font-mukta",
+});
+
+const kalam = Kalam({
+  subsets: ["latin", "devanagari"],
+  weight: ["400"],
+  display: "swap",
+  variable: "--font-kalam",
+});
+
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "BuildCost Intelligence | House Construction Quote Audit & 5-City Material Index",
-    template: "%s | BuildCost Intelligence",
+    default: "BuildCost | Find out if your house construction quote is fair",
+    template: "%s | BuildCost",
   },
   description:
-    "Independent BIS IS 1200 construction BOQ audit and 5-city estimated material price index across Varanasi, Patna, Lucknow, Delhi, and Gurgaon.",
+    "Upload your contractor's quote. BuildCost checks every rate against your city's prices and every quantity against your house, and tells you what to ask before you sign. Varanasi, Patna, Lucknow, Delhi and Gurgaon.",
   openGraph: {
-    siteName: "BuildCost Intelligence",
+    siteName: "BuildCost",
     locale: "en_IN",
     type: "website",
   },
@@ -22,11 +39,19 @@ export const metadata: Metadata = {
   },
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#ecede8",
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${mukta.variable} ${kalam.variable}`}>
       <body>
-        <PublicShell>{children}</PublicShell>
+        <LanguageProvider>
+          <PublicShell>{children}</PublicShell>
+        </LanguageProvider>
       </body>
     </html>
   );

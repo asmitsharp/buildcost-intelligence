@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { calibrateRevisionScale } from "@/lib/api";
+import { useLang } from "@/lib/i18n";
 import type { DocumentRevisionRecord } from "@/lib/types";
 
 interface Point {
@@ -16,6 +17,7 @@ export function ScaleCalibrator({
   revision: DocumentRevisionRecord;
   onCalibrated: (updated: DocumentRevisionRecord) => void;
 }) {
+  const { t } = useLang();
   const [p1, setP1] = useState<Point | null>({ x: 100, y: 180 });
   const [p2, setP2] = useState<Point | null>({ x: 460, y: 180 });
   const [realLen, setRealLen] = useState("3.60");
@@ -41,7 +43,7 @@ export function ScaleCalibrator({
 
   async function handleSave() {
     if (!p1 || !p2) {
-      setError("Click two points on a known wall or grid line first.");
+      setError(t("Tap the two ends of a wall first.", "पहले दीवार के दोनों सिरों पर टैप करें।"));
       return;
     }
     setSaving(true);
@@ -57,97 +59,82 @@ export function ScaleCalibrator({
       });
       onCalibrated(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Calibration failed");
+      setError(t("The scale wasn't saved. Please try again.", "स्केल सेव नहीं हुआ। कृपया फिर कोशिश करें।") + (err instanceof Error ? ` (${err.message})` : ""));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="card">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+    <div className="scale-block">
+      <div className="row-between" style={{ marginBottom: 10 }}>
         <div>
-          <h3 style={{ margin: 0 }}>2-Point Drawing Scale Calibration</h3>
-          <p style={{ margin: "4px 0 0", color: "#4b5563", fontSize: "0.88rem" }}>
-            File: <span className="mono">{revision.original_filename}</span> — Click two endpoints of any known
-            dimension line on the floor plan.
+          <h3 style={{ margin: 0, fontSize: 17 }}>{revision.original_filename}</h3>
+          <p className="small muted" style={{ margin: "2px 0 0" }}>
+            {t(
+              "Tap both ends of one wall, then type how long that wall really is.",
+              "किसी एक दीवार के दोनों सिरों पर टैप करें, फिर लिखें कि वह दीवार असल में कितनी लंबी है।",
+            )}
           </p>
         </div>
         {revision.calibration_px_per_m ? (
-          <span className="badge badge-ok">
-            USER_CONFIRMED: {revision.calibration_px_per_m} px/m
-          </span>
+          <span className="badge badge-ok">{t("Scale saved", "स्केल सेव हुआ")}</span>
         ) : (
-          <span className="badge badge-warn">SCALE_MISSING</span>
+          <span className="badge badge-warn">{t("No scale yet", "अभी स्केल नहीं")}</span>
         )}
       </div>
 
-      <div className="canvas-box">
-        <svg
-          viewBox="0 0 600 320"
-          style={{ width: "100%", height: "auto", display: "block" }}
-          onClick={handleSvgClick}
-        >
+      <div className="scale-box">
+        <svg viewBox="0 0 600 320" style={{ width: "100%", height: "auto", display: "block", cursor: "crosshair" }} onClick={handleSvgClick}>
           <defs>
-            <pattern id="draftGrid" width="30" height="30" patternUnits="userSpaceOnUse">
-              <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#163544" strokeWidth="1" />
+            <pattern id={`grid-${revision.id}`} width="30" height="30" patternUnits="userSpaceOnUse">
+              <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#d9dbd3" strokeWidth="1" />
             </pattern>
           </defs>
-          <rect width="600" height="320" fill="url(#draftGrid)" />
-          {/* Architectural sample room walls for visual drafting reference */}
-          <rect x="100" y="60" width="360" height="200" fill="none" stroke="#38bdf8" strokeWidth="4" />
-          <text x="245" y="155" fill="#bae6fd" fontSize="13" fontFamily="monospace">
-            MASTER BEDROOM
+          <rect width="600" height="320" fill={`url(#grid-${revision.id})`} />
+          <rect x="100" y="60" width="360" height="200" fill="none" stroke="#17202b" strokeWidth="4" />
+          <text x="280" y="165" fill="#5b6470" fontSize="14" textAnchor="middle">
+            {t("Room", "कमरा")}
           </text>
-          <text x="235" y="198" fill="#7dd3fc" fontSize="12" fontFamily="monospace">
-            Known Span (click P1 → P2)
-          </text>
-          {p1 && <circle cx={p1.x} cy={p1.y} r="6" fill="#f59e0b" />}
-          {p2 && <circle cx={p2.x} cy={p2.y} r="6" fill="#10b981" />}
-          {p1 && p2 && (
-            <line
-              x1={p1.x}
-              y1={p1.y}
-              x2={p2.x}
-              y2={p2.y}
-              stroke="#fbbf24"
-              strokeWidth="2.5"
-              strokeDasharray="6 4"
-            />
-          )}
+          {p1 && <circle cx={p1.x} cy={p1.y} r="7" fill="#c42b1c" />}
+          {p2 && <circle cx={p2.x} cy={p2.y} r="7" fill="#c42b1c" />}
+          {p1 && p2 && <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#c42b1c" strokeWidth="3" strokeDasharray="8 5" />}
         </svg>
       </div>
 
-      <div className="grid-2" style={{ marginTop: 14, alignItems: "end" }}>
-        <div>
-          <label>Measured Pixel Span (Canvas)</label>
-          <input className="mono" value={`${pxDistance} px`} readOnly />
+      <div className="two-col" style={{ marginTop: 12, alignItems: "end" }}>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor={`len-${revision.id}`}>{t("Real length of that wall", "उस दीवार की असली लंबाई")}</label>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              id={`len-${revision.id}`}
+              className="num"
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              value={realLen}
+              onChange={(e) => setRealLen(e.target.value)}
+              style={{ flex: 1 }}
+            />
+            <select value={unit} onChange={(e) => setUnit(e.target.value as "m" | "ft")} aria-label={t("Unit", "इकाई")} style={{ width: 110 }}>
+              <option value="m">{t("metres", "मीटर")}</option>
+              <option value="ft">{t("feet", "फ़ुट")}</option>
+            </select>
+          </div>
+          <p className="field-hint">
+            {t(`Line on screen: ${pxDistance} px`, `स्क्रीन पर लाइन: ${pxDistance} px`)}
+          </p>
         </div>
-        <div>
-          <label>Real-World Wall / Grid Length</label>
-          <input
-            className="mono"
-            type="number"
-            step="0.01"
-            value={realLen}
-            onChange={(e) => setRealLen(e.target.value)}
-          />
-        </div>
-        <div>
-          <label>Unit</label>
-          <select value={unit} onChange={(e) => setUnit(e.target.value as "m" | "ft")}>
-            <option value="m">Meters (m)</option>
-            <option value="ft">Feet (ft)</option>
-          </select>
-        </div>
-        <div>
-          <button className="btn" type="button" onClick={handleSave} disabled={saving}>
-            {saving ? "Calibrating..." : "Lock Drawing Scale"}
+        <div className="field" style={{ marginBottom: 0 }}>
+          <button className="btn btn-ink" type="button" onClick={handleSave} disabled={saving}>
+            {saving ? t("Saving…", "सेव हो रहा है…") : t("Save scale", "स्केल सेव करें")}
           </button>
         </div>
       </div>
       {error && (
-        <p style={{ color: "#991b1b", marginTop: 10, fontSize: "0.88rem" }}>{error}</p>
+        <div className="notice notice-error" role="alert" style={{ marginTop: 10 }}>
+          {error}
+        </div>
       )}
     </div>
   );

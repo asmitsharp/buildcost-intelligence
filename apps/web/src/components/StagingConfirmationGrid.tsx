@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { formatINR } from "@/lib/format";
+import { useLang } from "@/lib/i18n";
+import { reasonLabel, rupees } from "@/lib/plain";
 import type { BrassMode, ConfirmationDecision, StagingRecord } from "@/lib/types";
 
 interface EditableRowState {
@@ -14,6 +15,20 @@ interface EditableRowState {
   reject: boolean;
 }
 
+function startState(r: StagingRecord): EditableRowState {
+  return {
+    wbs_code: r.wbs_code,
+    raw_unit: r.raw_unit,
+    brass_mode: r.brass_mode || "",
+    quantity: r.quantity,
+    rate_inr: r.rate_inr,
+    stated_amount_inr: r.stated_amount_inr,
+    reject: false,
+  };
+}
+
+// The lines we couldn't read with confidence, one card each, so a homeowner can fix a number
+// on a phone. The decisions sent to the API are the same as before.
 export function StagingConfirmationGrid({
   records,
   submitting,
@@ -23,22 +38,13 @@ export function StagingConfirmationGrid({
   submitting: boolean;
   onSubmitConfirmations: (decisions: ConfirmationDecision[]) => void;
 }) {
+  const { t } = useLang();
   const flagged = records.filter((r) => r.review_status === "PENDING");
   const autoPromoted = records.filter((r) => r.review_status !== "PENDING");
 
   const [edits, setEdits] = useState<Record<string, EditableRowState>>(() => {
     const initial: Record<string, EditableRowState> = {};
-    for (const r of flagged) {
-      initial[r.id] = {
-        wbs_code: r.wbs_code,
-        raw_unit: r.raw_unit,
-        brass_mode: r.brass_mode || "",
-        quantity: r.quantity,
-        rate_inr: r.rate_inr,
-        stated_amount_inr: r.stated_amount_inr,
-        reject: false,
-      };
-    }
+    for (const r of flagged) initial[r.id] = startState(r);
     return initial;
   });
 
@@ -46,7 +52,7 @@ export function StagingConfirmationGrid({
     setEdits((prev) => ({
       ...prev,
       [id]: {
-        ...prev[id],
+        ...(prev[id] || startState(records.find((r) => r.id === id) as StagingRecord)),
         [key]: val,
       },
     }));
@@ -69,149 +75,150 @@ export function StagingConfirmationGrid({
     onSubmitConfirmations(decisions);
   }
 
-  return (
-    <div className="card">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-        <div>
-          <h3 style={{ margin: 0 }}>Guided Staging Confirmation ({flagged.length} Flagged / {autoPromoted.length} Auto-Promoted)</h3>
-          <p style={{ margin: "4px 0 0", color: "#4b5563", fontSize: "0.88rem" }}>
-            High-confidence digital rows (&ge; 0.85) promote automatically. Confirm ambiguous units, OCR numbers, or arithmetic lines below.
-          </p>
-        </div>
-        <button className="btn" type="button" onClick={handleConfirmAll} disabled={submitting}>
-          {submitting ? "Running IS 1200 Engine & QA Gate..." : "Confirm & Run Deterministic Audit"}
-        </button>
-      </div>
+  const brassMissing = flagged.some((r) => {
+    const e = edits[r.id] || startState(r);
+    return !e.reject && e.raw_unit.trim().toLowerCase() === "brass" && !e.brass_mode;
+  });
 
-      {flagged.length > 0 && (
-        <div style={{ overflowX: "auto", marginBottom: 20 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Item & Flag Reason</th>
-                <th>Description</th>
-                <th>Unit / Brass Disambiguation</th>
-                <th>Qty</th>
-                <th>Rate (₹)</th>
-                <th>Stated Amt (₹)</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {flagged.map((r) => {
-                const e = edits[r.id] || {
-                  wbs_code: r.wbs_code,
-                  raw_unit: r.raw_unit,
-                  brass_mode: r.brass_mode || "",
-                  quantity: r.quantity,
-                  rate_inr: r.rate_inr,
-                  stated_amount_inr: r.stated_amount_inr,
-                  reject: false,
-                };
-                const isBrass = e.raw_unit.trim().toLowerCase() === "brass";
-                return (
-                  <tr key={r.id} style={{ background: "#fffdf5" }}>
-                    <td>
-                      <div className="mono" style={{ fontWeight: 700 }}>{r.item_code}</div>
-                      <span className="badge badge-warn">{r.confirmation_reason || "CONFIRM"}</span>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{r.description}</div>
-                      <div className="mono" style={{ fontSize: "0.78rem", color: "#4b5563" }}>
-                        WBS: {e.wbs_code} · Conf: {r.confidence_score}
-                      </div>
-                    </td>
-                    <td>
-                      <input
-                        className="mono"
-                        value={e.raw_unit}
-                        onChange={(ev) => updateField(r.id, "raw_unit", ev.target.value)}
-                      />
-                      {isBrass && (
-                        <select
-                          style={{ marginTop: 6 }}
-                          value={e.brass_mode}
-                          onChange={(ev) => updateField(r.id, "brass_mode", ev.target.value as BrassMode)}
-                        >
-                          <option value="">Select Brass Meaning...</option>
-                          <option value="VOLUME">Volume Brass (100 cu ft = 2.8317 m³)</option>
-                          <option value="SURFACE">Surface Brass (100 sq ft = 9.2903 m²)</option>
-                        </select>
-                      )}
-                    </td>
-                    <td>
-                      <input
-                        className="mono"
-                        value={e.quantity}
-                        onChange={(ev) => updateField(r.id, "quantity", ev.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        className="mono"
-                        value={e.rate_inr}
-                        onChange={(ev) => updateField(r.id, "rate_inr", ev.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        className="mono"
-                        value={e.stated_amount_inr}
-                        onChange={(ev) => updateField(r.id, "stated_amount_inr", ev.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <label style={{ display: "flex", alignItems: "center", gap: 6, margin: 0 }}>
-                        <input
-                          type="checkbox"
-                          style={{ width: "auto" }}
-                          checked={e.reject}
-                          onChange={(ev) => updateField(r.id, "reject", ev.target.checked)}
-                        />
-                        Exclude
-                      </label>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+  return (
+    <section className="panel">
+      <h2>{t("Check these lines from your quote", "अपने कोटेशन की ये लाइनें देखें")}</h2>
+      <p className="panel-lead">
+        {flagged.length === 0
+          ? t(
+              `We read all ${autoPromoted.length} lines of your quote clearly. Nothing to fix here.`,
+              `हमने आपके कोटेशन की सभी ${autoPromoted.length} लाइनें साफ़ पढ़ लीं। यहाँ कुछ ठीक नहीं करना है।`,
+            )
+          : t(
+              `We read ${autoPromoted.length} lines clearly. Please look at these ${flagged.length} and correct anything we got wrong. Copy the numbers from your quote exactly.`,
+              `हमने ${autoPromoted.length} लाइनें साफ़ पढ़ लीं। कृपया ये ${flagged.length} लाइनें देखें और जो गलत पढ़ा गया हो उसे ठीक करें। नंबर कोटेशन से हूबहू लिखें।`,
+            )}
+      </p>
+
+      {flagged.map((r) => {
+        const e = edits[r.id] || startState(r);
+        const isBrass = e.raw_unit.trim().toLowerCase() === "brass";
+        return (
+          <article key={r.id} className={`line-card${e.reject ? " is-excluded" : ""}`}>
+            <h3>{r.description || r.item_code}</h3>
+            <p className="line-why">{reasonLabel(r.confirmation_reason, t)}</p>
+            <div className="line-fields">
+              <div className="field">
+                <label htmlFor={`qty-${r.id}`}>{t("Quantity", "मात्रा")}</label>
+                <input
+                  id={`qty-${r.id}`}
+                  className="num"
+                  inputMode="decimal"
+                  value={e.quantity}
+                  onChange={(ev) => updateField(r.id, "quantity", ev.target.value)}
+                  disabled={e.reject}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor={`unit-${r.id}`}>{t("Unit", "इकाई")}</label>
+                <input
+                  id={`unit-${r.id}`}
+                  value={e.raw_unit}
+                  onChange={(ev) => updateField(r.id, "raw_unit", ev.target.value)}
+                  disabled={e.reject}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor={`rate-${r.id}`}>{t("Rate (₹)", "रेट (₹)")}</label>
+                <input
+                  id={`rate-${r.id}`}
+                  className="num"
+                  inputMode="decimal"
+                  value={e.rate_inr}
+                  onChange={(ev) => updateField(r.id, "rate_inr", ev.target.value)}
+                  disabled={e.reject}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor={`amt-${r.id}`}>{t("Amount (₹)", "रकम (₹)")}</label>
+                <input
+                  id={`amt-${r.id}`}
+                  className="num"
+                  inputMode="decimal"
+                  value={e.stated_amount_inr}
+                  onChange={(ev) => updateField(r.id, "stated_amount_inr", ev.target.value)}
+                  disabled={e.reject}
+                />
+              </div>
+            </div>
+            {isBrass && !e.reject && (
+              <div className="field">
+                <span className="field-label">{t("What does \"brass\" mean on this line?", "इस लाइन में \"ब्रास\" का क्या मतलब है?")}</span>
+                <div className="chips" role="group">
+                  <button
+                    type="button"
+                    className="chip"
+                    aria-pressed={e.brass_mode === "VOLUME"}
+                    onClick={() => updateField(r.id, "brass_mode", "VOLUME")}
+                  >
+                    {t("100 cubic feet (sand, earth, concrete)", "100 घन फ़ुट (बालू, मिट्टी, कंक्रीट)")}
+                  </button>
+                  <button
+                    type="button"
+                    className="chip"
+                    aria-pressed={e.brass_mode === "SURFACE"}
+                    onClick={() => updateField(r.id, "brass_mode", "SURFACE")}
+                  >
+                    {t("100 square feet (plaster, tiles, paint)", "100 वर्ग फ़ुट (प्लास्टर, टाइल, पेंट)")}
+                  </button>
+                </div>
+              </div>
+            )}
+            <label className="check-line">
+              <input type="checkbox" checked={e.reject} onChange={(ev) => updateField(r.id, "reject", ev.target.checked)} />
+              {t("This isn't a real line of work (a heading, a note or a total). Leave it out.", "यह असली काम की लाइन नहीं है (शीर्षक, नोट या जोड़)। इसे छोड़ दें।")}
+            </label>
+          </article>
+        );
+      })}
 
       {autoPromoted.length > 0 && (
-        <div>
-          <h4 style={{ marginBottom: 8 }}>Verified / Auto-Promoted Items</h4>
-          <table>
-            <thead>
-              <tr>
-                <th>Code</th>
-                <th>Description</th>
-                <th>Unit</th>
-                <th>Qty</th>
-                <th>Rate</th>
-                <th>Stated Amount</th>
-                <th>Provenance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {autoPromoted.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono">{r.item_code}</td>
-                  <td>{r.description}</td>
-                  <td className="mono">{r.raw_unit}</td>
-                  <td className="mono">{r.quantity}</td>
-                  <td className="mono">{formatINR(r.rate_inr)}</td>
-                  <td className="mono">{formatINR(r.stated_amount_inr)}</td>
-                  <td>
-                    <span className="badge badge-ok">{r.review_status}</span>
-                  </td>
+        <details className="fold">
+          <summary>{t(`Lines we read clearly (${autoPromoted.length})`, `साफ़ पढ़ी गई लाइनें (${autoPromoted.length})`)}</summary>
+          <div className="fold-body table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("Work", "काम")}</th>
+                  <th>{t("Quantity", "मात्रा")}</th>
+                  <th>{t("Rate", "रेट")}</th>
+                  <th>{t("Amount", "रकम")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {autoPromoted.map((r) => (
+                  <tr key={r.id} className={r.review_status === "REJECTED" ? "muted" : undefined}>
+                    <td>{r.description}</td>
+                    <td className="num">
+                      {r.quantity} {r.raw_unit}
+                    </td>
+                    <td className="num">{rupees(r.rate_inr)}</td>
+                    <td className="num">{rupees(r.stated_amount_inr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+
+      {brassMissing && (
+        <div className="notice notice-warn" style={{ marginTop: 14 }}>
+          {t("Pick what \"brass\" means on each brass line, so we measure it correctly.", "हर ब्रास वाली लाइन में चुनें कि \"ब्रास\" का क्या मतलब है, ताकि हम सही नापें।")}
         </div>
       )}
-    </div>
+
+      <div className="action-bar">
+        <span className="small muted">{t("Next we compare your quote with your house and local rates.", "अब हम कोटेशन को आपके घर और स्थानीय रेट से मिलाएँगे।")}</span>
+        <button className="btn btn-primary" type="button" onClick={handleConfirmAll} disabled={submitting || brassMissing}>
+          {submitting ? t("Checking your quote…", "कोटेशन जाँच रहे हैं…") : t("Check my quote", "मेरा कोटेशन जाँचें")}
+        </button>
+      </div>
+    </section>
   );
 }
